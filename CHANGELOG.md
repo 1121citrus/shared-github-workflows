@@ -23,28 +23,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   final gate step fails the job if either found an unreviewed finding
   (deferred exit, the same rule the local `build` script already
   applies) — one scanner failing no longer hides the other's report.
-- `scan.yml`: add a Grype scan alongside Trivy and Scout, informational
-  only (never fails the job), with its own cached vulnerability DB and
-  a caller repo's `.grype.yaml` passed through via `--config` when
-  present — mirroring the local `build` script's Stage 4b. That stage
-  is described as "gating" in its own comment, but it never passes
-  `--fail-on-severity` and nothing checks its exit code — verified
-  directly: `grype` itself exits 0 even against a known-vulnerable
-  image unless `--fail-on-severity` is set. This step matches that
-  real behavior, not the label, so CI does not present a gate that
-  never fires. The underlying generator-wide label/behavior mismatch
-  is a separate defect, flagged here, not fixed.
-- `workflow-tests.yml`: also run the new `test/scan-scout.bats`.
-- `README.md`: document `scan.yml`'s Scout and Grype behavior, the
-  `.scout.vex.json`/`.scoutignore` convention, and the Grype
-  gating-label discrepancy.
-- `test/scan-scout.bats`: new. Static checks that both scan steps
-  `continue-on-error` and that the gate step checks both outcomes;
-  behavioral checks (stubbed `docker`) that the extracted Scout script
-  passes a blessed finding, fails an unreviewed one, fails with no
-  `.scoutignore` present at all, passes a clean report, and skips
-  cleanly when the scout-cli image is unavailable; a static check that
-  the Grype step has no `id` and the gate step never references it.
+- `scan.yml`: add a Grype scan alongside Trivy and Scout, gating, with
+  its own cached vulnerability DB and a caller repo's `.grype.yaml`
+  passed through via `--config` when present — mirroring the local
+  `build` script's Stage 4b, fixed in the same commit (see below).
+  `--fail-on high` matches Trivy's `HIGH,CRITICAL` and Scout's
+  `critical,high`. A caller with no `.grype.yaml` fails on any
+  HIGH/CRITICAL Grype finding, same as Scout with no `.scoutignore`.
+  Both the local Stage 4b and this step were, until now, labeled
+  "gating" (the stage's own comment, and most callers' build
+  configuration) without enforcing it — neither passed
+  `--fail-on`/`--fail-on-severity`, and neither checked Grype's exit
+  code, so Grype had never actually blocked a build on a finding
+  anywhere this pattern is used (verified directly: `grype` itself
+  exits 0 even against a known-vulnerable image unless that flag is
+  set). Audited every repo on `pipeline.yml@v1` by running `grype
+  --fail-on high` with each repo's current `.grype.yaml` against its
+  published `:latest` image before enabling this: `aws-backup-base`,
+  `bats-kcov`, `canonicalize-json`, `github-cli`, `ha-offsite-backups`,
+  `mokerlink-backup`, `pg-volume-backup`, and `usb-explore` already
+  pass; `bwx`, `pfsense-backup`, and `rotate-aws-backups` do not yet
+  (fixable findings — base image/package bumps — tracked and fixed
+  alongside this change, not suppressed).
+- `workflow-tests.yml`: also run the renamed `test/scan-gating.bats`.
+- `README.md`: document `scan.yml`'s Scout and Grype gating behavior,
+  the `.scout.vex.json`/`.scoutignore`/`.grype.yaml` conventions, and
+  the now-fixed label/behavior history for both local Stage 4b and
+  this workflow.
+- `test/scan-scout.bats` renamed to `test/scan-gating.bats` (it now
+  covers Grype too). Static checks that all three scan steps
+  `continue-on-error` and that the gate step checks all three
+  outcomes; a static check that the Grype step carries `--fail-on
+  high` and references `.grype.yaml`; behavioral checks (stubbed
+  `docker`) that the extracted Scout script passes a blessed finding,
+  fails an unreviewed one, fails with no `.scoutignore` present at
+  all, passes a clean report, and skips cleanly when the scout-cli
+  image is unavailable.
 
 Held on `dev`, not yet promoted to `main`: the floating `v1` tag only
 advances after a push to `main` (see `CONTRIBUTING.md`), so every repo
@@ -54,9 +68,18 @@ five already on `pipeline.yml@v1` with no `.scoutignore`
 (`aws-backup-base`, `github-cli`, `rotate-aws-backups`, `usb-explore`,
 `bwx`) — their next CI run after promotion would fail on any
 unreviewed Scout HIGH/CRITICAL finding with no local history of having
-run Scout at all. Promote this at the next CVE remediation cycle,
-alongside reviewing those five repos' Scout findings, not as a
-standalone release.
+run Scout at all. `bwx`, `pfsense-backup`, and `rotate-aws-backups` also
+currently fail the new Grype gate; those three repos' findings are
+being remediated directly rather than promoted around.
+
+Known discrepancy, not addressed here: this workflow's Scout step is
+always gating for every caller, but four of this org's repos
+(`aws-backup-base`, `bwx`, `github-cli`, `rotate-aws-backups`)
+deliberately treat Scout as advisory in their local `build` script.
+Promoting this workflow as-is overrides that per-repo choice for
+all four. Fixing it means adding a per-caller gating input to `pipeline.yml`
+and `scan.yml`, passed from each repo's `ci.yml` — a separate,
+larger change, flagged here rather than done silently.
 
 ## [1.3.5] - 2026-11-23
 

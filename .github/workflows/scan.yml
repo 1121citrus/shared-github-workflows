@@ -4,19 +4,18 @@ name: Scan
 # 1121citrus Docker image repos.
 #
 # Downloads the 'docker-image' artifact produced by build.yml, loads it,
-# and scans the :latest tag. Trivy and Scout fail on an unreviewed fixable
-# CRITICAL/HIGH CVE; a failing scanner does not skip the other, and the
-# job fails at the end if either found one (same deferred-exit rule the
-# local `build` script uses — see each caller repo's SECURITY.md).
+# and scans the :latest tag. All three scanners fail on an unreviewed
+# HIGH/CRITICAL finding; a failing scanner does not skip the others, and
+# the job fails at the end if any found one (deferred exit, same rule
+# the local `build` script uses — see each caller repo's SECURITY.md).
 #
-# Grype runs informationally, same as the local `build` script's own
-# Stage 4b: despite that stage's "gating" comment, it never passes
-# --fail-on-severity and nothing checks its exit code, so it has never
-# actually blocked a build on a finding (verified: Grype itself exits 0
-# even against a known-vulnerable image unless --fail-on-severity is
-# set). This workflow matches that real behavior, not the label, so CI
-# does not claim a gate that does not fire. Flagged as a separate
-# generator-wide defect, not fixed here.
+# This matches the generated local `build` script's Stage 4b, fixed
+# alongside this workflow: that stage previously never passed
+# --fail-on high and never checked Grype's exit code, so despite its own
+# "gating" comment, it had never actually blocked a build on a finding
+# (Grype itself exits 0 even against a known-vulnerable image unless
+# --fail-on/--fail-on-severity is set — verified directly). Both are now
+# fixed to match that label.
 #
 # Docker Scout has no native repository-local ignorefile. A caller repo
 # that wants to suppress reviewed findings provides, at its root:
@@ -30,7 +29,8 @@ name: Scan
 #
 # Grype instead uses its own native --config support: a caller repo's
 # .grype.yaml, if present, is passed straight through (same as the local
-# build script's Stage 4b).
+# build script's Stage 4b). A caller with no .grype.yaml fails on any
+# HIGH/CRITICAL Grype finding, same as Scout.
 #
 # Usage:
 #   jobs:
@@ -189,10 +189,17 @@ jobs:
           key: grype-db-${{ runner.os }}-${{ github.run_id }}
           restore-keys: grype-db-${{ runner.os }}-
 
-      # Informational only — see the header comment. Never affects the
-      # job's pass/fail: `|| true` guards even a future Grype release
-      # that changes its own default exit behavior.
-      - name: Grype vulnerability scan (informational)
+      # Gating, same as Trivy and Scout above. --fail-on high matches
+      # --severity HIGH,CRITICAL (Trivy) / --only-severity critical,high
+      # (Scout): Grype's severity scale has nothing above "critical", so
+      # a "high" floor catches both. A caller's .grype.yaml `ignore:`
+      # list filters reviewed/accepted findings before this check runs,
+      # same as Trivy's ignorefile — see the header comment.
+      # continue-on-error so the final step still runs and can check
+      # this step's outcome alongside Trivy's and Scout's.
+      - name: Grype vulnerability scan
+        id: grype
+        continue-on-error: true
         shell: bash
         run: |
           mkdir -p "${HOME}/.cache/grype-db"
@@ -210,12 +217,16 @@ jobs:
               -v "${HOME}/.cache/grype-db:/grype-db" \
               "${grype_vol[@]}" \
               anchore/grype:v0.112.0 \
-                  "${grype_cfg[@]}" "${{ inputs.image }}:latest" \
-              || true
+                  "${grype_cfg[@]}" --fail-on high \
+                  "${{ inputs.image }}:latest"
 
-      - name: Fail if either scanner found an unreviewed finding
-        if: steps.trivy.outcome == 'failure' || steps.scout.outcome == 'failure'
+      - name: Fail if any scanner found an unreviewed finding
+        if: |
+          steps.trivy.outcome == 'failure' ||
+          steps.scout.outcome == 'failure' ||
+          steps.grype.outcome == 'failure'
         run: |
           echo "Trivy outcome: ${{ steps.trivy.outcome }}" >&2
           echo "Scout outcome: ${{ steps.scout.outcome }}" >&2
+          echo "Grype outcome: ${{ steps.grype.outcome }}" >&2
           exit 1

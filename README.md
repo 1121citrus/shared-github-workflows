@@ -69,11 +69,10 @@ The `test` job (and optional `smoke` job) remain in each repo's `ci.yml` since t
 | `image` | string | required | Docker Hub image name (scans `:latest` tag) |
 | `trivyignore` | string | `''` | Path to `.trivyignore.yaml`; skipped when empty |
 
-Runs Trivy, Docker Scout, and Grype. Trivy and Scout gate: the job fails
-if either reports an unreviewed CRITICAL/HIGH finding, and each still
-runs even if the other failed (deferred exit), so a run reports both
-scanners' findings together. Grype is informational only and never
-fails the job — see "Grype is informational, not gating" below.
+Runs Trivy, Docker Scout, and Grype. All three gate: the job fails if
+any reports an unreviewed HIGH/CRITICAL finding, and each still runs
+even if another failed (deferred exit), so a run reports every
+scanner's findings together.
 
 Scout has no input for an ignore file; a caller repo instead provides,
 at its root:
@@ -87,22 +86,18 @@ at its root:
 A caller with neither file fails on any HIGH/CRITICAL Scout finding.
 
 Grype instead uses its own native `--config` support: a caller repo's
-`.grype.yaml`, if present, is passed straight through.
+`.grype.yaml`, if present, is passed straight through (`--fail-on
+high`, matching Trivy's `HIGH,CRITICAL` and Scout's `critical,high`). A
+caller with no `.grype.yaml` fails on any HIGH/CRITICAL Grype finding,
+same as Scout.
 
-#### Grype is informational, not gating
-
-The local `build` script's own Grype stage is commonly described as
-"gating" (its stage comment), but
-it never passes `--fail-on-severity` and nothing checks its exit code —
-so it has never actually blocked a build on a finding. Grype's own exit
-code is 0 even against a known-vulnerable image unless
-`--fail-on-severity` is set (verified directly). This workflow's Grype
-step matches that real behavior rather than the label, so CI does not
-claim a gate that does not fire. This is a pre-existing gap in the
-generated local `build` script, not something introduced
-or fixed here — fixing it means deciding whether to make Grype truly
-gating everywhere it is currently labeled so, which is a separate,
-org-wide change.
+Through 2026-12-07 this Grype step, and the matching Stage 4b in the
+generated local `build` script, never actually enforced this: neither passed
+`--fail-on`/`--fail-on-severity`, and neither checked Grype's own exit
+code, despite each one's own "gating" comment. Grype's exit code is 0
+even against a
+known-vulnerable image unless that flag is set (verified directly).
+Both are now fixed to match the label.
 
 ### `push.yml`
 

@@ -22,9 +22,9 @@ jobs:
             -w /repo \
             bats/bats:1.13.0 test/tag-floating.bats
 
-      - name: Test the Scout scan stage
+      - name: Test the Scout and Grype scan stages
         run: |
           docker run --rm \
             -v "$PWD:/repo:ro" \
             -w /repo \
-            bats/bats:1.13.0 test/scan-scout.bats
+            bats/bats:1.13.0 test/scan-gating.bats

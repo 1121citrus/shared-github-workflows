@@ -1,78 +1,81 @@
 #!/usr/bin/env bats
-# Guard the Scout stage's deferred-exit wiring and its .scoutignore filter.
+# Guard the Scout and Grype stages' deferred-exit wiring and ignore-list
+# filters.
 
 WORKFLOW="${BATS_TEST_DIRNAME}/../.github/workflows/scan.yml"
 
-@test "Trivy and Scout steps both continue-on-error so the gate step always runs" {
-    local trivy_line scout_line gate_line
+@test "Trivy, Scout, and Grype steps all continue-on-error so the gate step always runs" {
+    local trivy_line scout_line grype_line gate_line
     trivy_line=$(grep -n '^      - name: Trivy vulnerability scan$' "${WORKFLOW}" \
         | cut -d: -f1)
     scout_line=$(grep -n '^      - name: Docker Scout CVE scan$' "${WORKFLOW}" \
         | cut -d: -f1)
-    gate_line=$(grep -n '^      - name: Fail if either scanner' "${WORKFLOW}" \
+    grype_line=$(grep -n '^      - name: Grype vulnerability scan$' "${WORKFLOW}" \
+        | cut -d: -f1)
+    gate_line=$(grep -n '^      - name: Fail if any scanner' "${WORKFLOW}" \
         | cut -d: -f1)
 
     [[ "${trivy_line}" -lt "${scout_line}" ]]
-    [[ "${scout_line}" -lt "${gate_line}" ]]
+    [[ "${scout_line}" -lt "${grype_line}" ]]
+    [[ "${grype_line}" -lt "${gate_line}" ]]
 
     sed -n "${trivy_line},${scout_line}p" "${WORKFLOW}" \
         | grep -q 'continue-on-error: true'
-    sed -n "${scout_line},${gate_line}p" "${WORKFLOW}" \
+    sed -n "${scout_line},${grype_line}p" "${WORKFLOW}" \
+        | grep -q 'continue-on-error: true'
+    sed -n "${grype_line},${gate_line}p" "${WORKFLOW}" \
         | grep -q 'continue-on-error: true'
 }
 
-@test "gate step checks both step outcomes" {
-    local gate_line
-    gate_line=$(grep -n '^      - name: Fail if either scanner' "${WORKFLOW}" \
+@test "gate step checks all three step outcomes" {
+    local gate_line gate_onward
+    gate_line=$(grep -n '^      - name: Fail if any scanner' "${WORKFLOW}" \
         | cut -d: -f1)
-    sed -n "${gate_line},\$p" "${WORKFLOW}" | grep -q "steps.trivy.outcome == 'failure'"
-    sed -n "${gate_line},\$p" "${WORKFLOW}" | grep -q "steps.scout.outcome == 'failure'"
-}
-
-@test "Grype step is informational: no id, and the gate step ignores it" {
-    local grype_line gate_line
-    grype_line=$(grep -n '^      - name: Grype vulnerability scan' "${WORKFLOW}" \
-        | cut -d: -f1)
-    gate_line=$(grep -n '^      - name: Fail if either scanner' "${WORKFLOW}" \
-        | cut -d: -f1)
-
-    [[ "${grype_line}" -lt "${gate_line}" ]]
-
-    # No `id: grype` — the gate step has nothing to reference, so a
-    # future edit cannot accidentally wire Grype's outcome into it.
-    local grype_block gate_onward
-    grype_block=$(sed -n "${grype_line},${gate_line}p" "${WORKFLOW}")
     gate_onward=$(sed -n "${gate_line},\$p" "${WORKFLOW}")
 
-    [[ "${grype_block}" != *'id: grype'* ]]
-    [[ "${gate_onward}" != *'steps.grype'* ]]
-
-    # `|| true` guards the job even if Grype's own exit behavior changes.
-    sed -n "${grype_line},${gate_line}p" "${WORKFLOW}" | grep -q '|| true'
+    [[ "${gate_onward}" == *"steps.trivy.outcome == 'failure'"* ]]
+    [[ "${gate_onward}" == *"steps.scout.outcome == 'failure'"* ]]
+    [[ "${gate_onward}" == *"steps.grype.outcome == 'failure'"* ]]
 }
 
-# Extract the Scout step's `run: |` block into a standalone script, with a
-# stubbed `docker` in PATH, so its .scoutignore/.scout.vex.json filtering
-# logic is tested without a real image or the Scout CLI.
-_extract_scout_script() {
-    local scout_line next_step_line
-    scout_line=$(grep -n '^      - name: Docker Scout CVE scan$' "${WORKFLOW}" \
+@test "Grype step fails on high severity and respects a caller's .grype.yaml" {
+    local grype_line gate_line grype_block
+    grype_line=$(grep -n '^      - name: Grype vulnerability scan$' "${WORKFLOW}" \
         | cut -d: -f1)
-    # Next step after Scout's (its run block's own terminator), not the
-    # final gate step — a later step's run block (e.g. Grype's) must not
-    # be swept into this extraction.
-    next_step_line=$(tail -n "+$((scout_line + 1))" "${WORKFLOW}" \
-        | grep -n '^      - name:' | head -1 | cut -d: -f1)
-    next_step_line=$((scout_line + next_step_line))
+    gate_line=$(grep -n '^      - name: Fail if any scanner' "${WORKFLOW}" \
+        | cut -d: -f1)
+    grype_block=$(sed -n "${grype_line},${gate_line}p" "${WORKFLOW}")
 
-    sed -n "${scout_line},${next_step_line}p" "${WORKFLOW}" \
+    [[ "${grype_block}" == *'id: grype'* ]]
+    [[ "${grype_block}" == *'--fail-on high'* ]]
+    [[ "${grype_block}" == *'.grype.yaml'* ]]
+}
+
+# Extract a step's `run: |` block into a standalone script, with a stubbed
+# `docker` in PATH, so its filtering logic is tested without a real image
+# or CLI. Bounded at the next `- name:` step, not the final gate step, so
+# a later step's own run block is never swept into the extraction.
+_extract_step_script() {
+    local step_pattern="$1" outfile="$2"
+    local step_line next_step_line
+    step_line=$(grep -n "${step_pattern}" "${WORKFLOW}" | cut -d: -f1)
+    next_step_line=$(tail -n "+$((step_line + 1))" "${WORKFLOW}" \
+        | grep -n '^      - name:' | head -1 | cut -d: -f1)
+    next_step_line=$((step_line + next_step_line))
+
+    sed -n "${step_line},${next_step_line}p" "${WORKFLOW}" \
         | sed -n '/^        run: |$/,/^      - name:/p' \
         | sed '1d;$d;s/^          //' \
-        | sed 's/\${{ inputs\.image }}/test-image/' > "${1}"
+        | sed 's/\${{ inputs\.image }}/test-image/' > "${outfile}"
+}
+
+_extract_scout_script() {
+    _extract_step_script '^      - name: Docker Scout CVE scan$' "${1}"
 }
 
 _stub_docker() {
-    # A fake `docker scout cves` reporting exactly the findings this test
+    # A fake `docker scout cves` (or, for Grype tests, a fake `docker run
+    # ... anchore/grype ...`) reporting exactly the findings this test
     # wants, in the same table format the real step's grep parses.
     cat > "${BATS_TEST_TMPDIR}/docker" << EOF
 #!/usr/bin/env bash
