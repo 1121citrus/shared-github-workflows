@@ -1,14 +1,22 @@
 name: Scan
 
-# Reusable Trivy + Docker Scout vulnerability scan workflow for 1121citrus
-# Docker image repos.
+# Reusable Trivy + Docker Scout + Grype vulnerability scan workflow for
+# 1121citrus Docker image repos.
 #
 # Downloads the 'docker-image' artifact produced by build.yml, loads it,
-# and scans the :latest tag.  Fails on fixable CRITICAL/HIGH CVEs from
-# either scanner. A failing scanner does not skip the other: both always
-# run, and the job fails at the end if either found an unreviewed finding
-# (same deferred-exit rule the local `build` script uses — see each
-# caller repo's SECURITY.md).
+# and scans the :latest tag. Trivy and Scout fail on an unreviewed fixable
+# CRITICAL/HIGH CVE; a failing scanner does not skip the other, and the
+# job fails at the end if either found one (same deferred-exit rule the
+# local `build` script uses — see each caller repo's SECURITY.md).
+#
+# Grype runs informationally, same as the local `build` script's own
+# Stage 4b: despite that stage's "gating" comment, it never passes
+# --fail-on-severity and nothing checks its exit code, so it has never
+# actually blocked a build on a finding (verified: Grype itself exits 0
+# even against a known-vulnerable image unless --fail-on-severity is
+# set). This workflow matches that real behavior, not the label, so CI
+# does not claim a gate that does not fire. Flagged as a separate
+# generator-wide defect, not fixed here.
 #
 # Docker Scout has no native repository-local ignorefile. A caller repo
 # that wants to suppress reviewed findings provides, at its root:
@@ -19,6 +27,10 @@ name: Scan
 #                       (filtered against Scout's own report; its
 #                       --exit-code is otherwise ignored)
 # A caller with neither file fails on any HIGH/CRITICAL Scout finding.
+#
+# Grype instead uses its own native --config support: a caller repo's
+# .grype.yaml, if present, is passed straight through (same as the local
+# build script's Stage 4b).
 #
 # Usage:
 #   jobs:
@@ -169,6 +181,37 @@ jobs:
 
           echo "Scout: every HIGH/CRITICAL finding is reviewed and" \
                "accepted in .scoutignore; not failing the build"
+
+      - name: Cache Grype vulnerability DB
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/grype-db
+          key: grype-db-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: grype-db-${{ runner.os }}-
+
+      # Informational only — see the header comment. Never affects the
+      # job's pass/fail: `|| true` guards even a future Grype release
+      # that changes its own default exit behavior.
+      - name: Grype vulnerability scan (informational)
+        shell: bash
+        run: |
+          mkdir -p "${HOME}/.cache/grype-db"
+
+          grype_vol=()
+          grype_cfg=()
+          if [[ -f .grype.yaml ]]; then
+              grype_vol=(-v "${PWD}/.grype.yaml:/.grype.yaml:ro")
+              grype_cfg=(--config /.grype.yaml)
+          fi
+
+          docker run --rm \
+              -v /var/run/docker.sock:/var/run/docker.sock \
+              -e GRYPE_DB_CACHE_DIR=/grype-db \
+              -v "${HOME}/.cache/grype-db:/grype-db" \
+              "${grype_vol[@]}" \
+              anchore/grype:v0.112.0 \
+                  "${grype_cfg[@]}" "${{ inputs.image }}:latest" \
+              || true
 
       - name: Fail if either scanner found an unreviewed finding
         if: steps.trivy.outcome == 'failure' || steps.scout.outcome == 'failure'

@@ -29,18 +29,44 @@ WORKFLOW="${BATS_TEST_DIRNAME}/../.github/workflows/scan.yml"
     sed -n "${gate_line},\$p" "${WORKFLOW}" | grep -q "steps.scout.outcome == 'failure'"
 }
 
-# Extract the Scout step's `run: |` block into a standalone script, with a
-# stubbed `docker` in PATH, so its .scoutignore/.scout.vex.json filtering
-# logic is tested without a real image or the Scout CLI.
-_extract_scout_script() {
-    local scout_line gate_line
-    scout_line=$(grep -n '^      - name: Docker Scout CVE scan$' "${WORKFLOW}" \
+@test "Grype step is informational: no id, and the gate step ignores it" {
+    local grype_line gate_line
+    grype_line=$(grep -n '^      - name: Grype vulnerability scan' "${WORKFLOW}" \
         | cut -d: -f1)
     gate_line=$(grep -n '^      - name: Fail if either scanner' "${WORKFLOW}" \
         | cut -d: -f1)
 
-    sed -n "${scout_line},${gate_line}p" "${WORKFLOW}" \
-        | sed -n '/^        run: |$/,/^      - name: Fail/p' \
+    [[ "${grype_line}" -lt "${gate_line}" ]]
+
+    # No `id: grype` — the gate step has nothing to reference, so a
+    # future edit cannot accidentally wire Grype's outcome into it.
+    local grype_block gate_onward
+    grype_block=$(sed -n "${grype_line},${gate_line}p" "${WORKFLOW}")
+    gate_onward=$(sed -n "${gate_line},\$p" "${WORKFLOW}")
+
+    [[ "${grype_block}" != *'id: grype'* ]]
+    [[ "${gate_onward}" != *'steps.grype'* ]]
+
+    # `|| true` guards the job even if Grype's own exit behavior changes.
+    sed -n "${grype_line},${gate_line}p" "${WORKFLOW}" | grep -q '|| true'
+}
+
+# Extract the Scout step's `run: |` block into a standalone script, with a
+# stubbed `docker` in PATH, so its .scoutignore/.scout.vex.json filtering
+# logic is tested without a real image or the Scout CLI.
+_extract_scout_script() {
+    local scout_line next_step_line
+    scout_line=$(grep -n '^      - name: Docker Scout CVE scan$' "${WORKFLOW}" \
+        | cut -d: -f1)
+    # Next step after Scout's (its run block's own terminator), not the
+    # final gate step — a later step's run block (e.g. Grype's) must not
+    # be swept into this extraction.
+    next_step_line=$(tail -n "+$((scout_line + 1))" "${WORKFLOW}" \
+        | grep -n '^      - name:' | head -1 | cut -d: -f1)
+    next_step_line=$((scout_line + next_step_line))
+
+    sed -n "${scout_line},${next_step_line}p" "${WORKFLOW}" \
+        | sed -n '/^        run: |$/,/^      - name:/p' \
         | sed '1d;$d;s/^          //' \
         | sed 's/\${{ inputs\.image }}/test-image/' > "${1}"
 }

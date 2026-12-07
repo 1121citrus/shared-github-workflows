@@ -23,15 +23,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   final gate step fails the job if either found an unreviewed finding
   (deferred exit, the same rule the local `build` script already
   applies) — one scanner failing no longer hides the other's report.
+- `scan.yml`: add a Grype scan alongside Trivy and Scout, informational
+  only (never fails the job), with its own cached vulnerability DB and
+  a caller repo's `.grype.yaml` passed through via `--config` when
+  present — mirroring the local `build` script's Stage 4b. That stage
+  is described as "gating" in its own comment, but it never passes
+  `--fail-on-severity` and nothing checks its exit code — verified
+  directly: `grype` itself exits 0 even against a known-vulnerable
+  image unless `--fail-on-severity` is set. This step matches that
+  real behavior, not the label, so CI does not present a gate that
+  never fires. The underlying generator-wide label/behavior mismatch
+  is a separate defect, flagged here, not fixed.
 - `workflow-tests.yml`: also run the new `test/scan-scout.bats`.
-- `README.md`: document `scan.yml`'s Scout behavior and the
-  `.scout.vex.json`/`.scoutignore` convention.
+- `README.md`: document `scan.yml`'s Scout and Grype behavior, the
+  `.scout.vex.json`/`.scoutignore` convention, and the Grype
+  gating-label discrepancy.
 - `test/scan-scout.bats`: new. Static checks that both scan steps
   `continue-on-error` and that the gate step checks both outcomes;
   behavioral checks (stubbed `docker`) that the extracted Scout script
   passes a blessed finding, fails an unreviewed one, fails with no
   `.scoutignore` present at all, passes a clean report, and skips
-  cleanly when the scout-cli image is unavailable.
+  cleanly when the scout-cli image is unavailable; a static check that
+  the Grype step has no `id` and the gate step never references it.
 
 Held on `dev`, not yet promoted to `main`: the floating `v1` tag only
 advances after a push to `main` (see `CONTRIBUTING.md`), so every repo
