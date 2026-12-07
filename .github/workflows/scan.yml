@@ -1,9 +1,24 @@
 name: Scan
 
-# Reusable Trivy vulnerability scan workflow for 1121citrus Docker image repos.
+# Reusable Trivy + Docker Scout vulnerability scan workflow for 1121citrus
+# Docker image repos.
 #
 # Downloads the 'docker-image' artifact produced by build.yml, loads it,
-# and scans the :latest tag.  Fails on fixable CRITICAL/HIGH CVEs.
+# and scans the :latest tag.  Fails on fixable CRITICAL/HIGH CVEs from
+# either scanner. A failing scanner does not skip the other: both always
+# run, and the job fails at the end if either found an unreviewed finding
+# (same deferred-exit rule the local `build` script uses — see each
+# caller repo's SECURITY.md).
+#
+# Docker Scout has no native repository-local ignorefile. A caller repo
+# that wants to suppress reviewed findings provides, at its root:
+#   .scout.vex.json  — an OpenVEX document for verified false positives
+#                       (loaded automatically when present)
+#   .scoutignore     — CVE/GHSA ids reviewed and accepted as currently
+#                       unfixable, one per line, '#' starts a comment
+#                       (filtered against Scout's own report; its
+#                       --exit-code is otherwise ignored)
+# A caller with neither file fails on any HIGH/CRITICAL Scout finding.
 #
 # Usage:
 #   jobs:
@@ -56,7 +71,13 @@ jobs:
       # Pin to a specific commit rather than @master to prevent supply-chain
       # attacks via a compromised mutable ref.
       # Update periodically: https://github.com/aquasecurity/trivy-action/releases
+      #
+      # continue-on-error: the Scout step below must still run even when
+      # Trivy fails (deferred exit, see header comment). The final step
+      # checks this step's outcome and fails the job if it did.
       - name: Trivy vulnerability scan
+        id: trivy
+        continue-on-error: true
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
         with:
           image-ref: ${{ inputs.image }}:latest
@@ -68,3 +89,90 @@ jobs:
         env:
           TRIVY_NO_PROGRESS: "true"
           TRIVY_QUIET: "true"
+
+      # Docker Scout ships with Docker Desktop but not with the plain
+      # Docker Engine on GitHub-hosted runners; install the CLI plugin
+      # explicitly. Pinned install script revision for the same
+      # supply-chain reason as the Trivy action above.
+      # Update periodically: https://github.com/docker/scout-cli/releases
+      - name: Install Docker Scout CLI
+        run: |
+          curl -fsSL \
+            https://raw.githubusercontent.com/docker/scout-cli/4312f880678b385d2cce07962e9f7e37cf523f59/install.sh \
+            | sh -s --
+
+      # Mirrors the local `build` script's Stage 4c exactly: load
+      # .scout.vex.json if present, filter Scout's HIGH/CRITICAL findings
+      # against .scoutignore, and fail only on an unreviewed finding.
+      # continue-on-error so the final step still runs and can check
+      # this step's outcome alongside Trivy's.
+      - name: Docker Scout CVE scan
+        id: scout
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -uo pipefail
+          full_image="${{ inputs.image }}:latest"
+
+          scout_vex=()
+          if [[ -f .scout.vex.json ]]; then
+              scout_vex=(--vex-location .scout.vex.json \
+                  --vex-author "1121 Citrus Avenue")
+          fi
+
+          scout_ignore_ids=()
+          if [[ -f .scoutignore ]]; then
+              while IFS= read -r line; do
+                  line="${line%%#*}"
+                  line="${line//[[:space:]]/}"
+                  [[ -n "${line}" ]] && scout_ignore_ids+=("${line}")
+              done < .scoutignore
+          fi
+
+          scout_out=$(docker scout cves --exit-code \
+              --only-severity critical,high \
+              "${scout_vex[@]}" "${full_image}" 2>&1)
+          scout_status=$?
+
+          echo "${scout_out}"
+
+          if [[ ${scout_status} -ne 0 ]] \
+              && echo "${scout_out}" \
+                  | grep -qiE 'not found|cannot pull|failed to resolve'; then
+              echo "Scout scan skipped: docker/scout-cli image unavailable." >&2
+              exit 0
+          fi
+
+          [[ ${scout_status} -eq 0 ]] && exit 0
+
+          id_pattern='(CVE-[0-9]{4}-[0-9]+'
+          id_pattern+='|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4})'
+          found_ids=$(grep -E '✗ (HIGH|CRITICAL)' <<< "${scout_out}" \
+              | grep -oE "${id_pattern}" \
+              | sort -u || true)
+
+          unblessed=()
+          while IFS= read -r id; do
+              [[ -z "${id}" ]] && continue
+              blessed=false
+              for ignored in "${scout_ignore_ids[@]}"; do
+                  [[ "${id}" == "${ignored}" ]] && { blessed=true; break; }
+              done
+              [[ "${blessed}" == "false" ]] && unblessed+=("${id}")
+          done <<< "${found_ids}"
+
+          if [[ "${#unblessed[@]}" -gt 0 ]]; then
+              echo "Scout: unreviewed HIGH/CRITICAL finding(s)," \
+                   "not in .scoutignore: ${unblessed[*]}" >&2
+              exit 1
+          fi
+
+          echo "Scout: every HIGH/CRITICAL finding is reviewed and" \
+               "accepted in .scoutignore; not failing the build"
+
+      - name: Fail if either scanner found an unreviewed finding
+        if: steps.trivy.outcome == 'failure' || steps.scout.outcome == 'failure'
+        run: |
+          echo "Trivy outcome: ${{ steps.trivy.outcome }}" >&2
+          echo "Scout outcome: ${{ steps.scout.outcome }}" >&2
+          exit 1

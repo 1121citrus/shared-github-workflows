@@ -8,7 +8,7 @@ Reusable GitHub Actions workflows for [1121citrus](https://github.com/1121citrus
 | -------- | ------- | ---------- |
 | `lint.yml` | Hadolint, ShellCheck, markdownlint-cli | `node-syntax-check-file` (optional) |
 | `build.yml` | Build image, upload `docker-image` artifact | `image` (required), `inject-metadata` |
-| `scan.yml` | Trivy CRITICAL/HIGH scan of `:latest` artifact | `image` (required), `trivyignore` |
+| `scan.yml` | Trivy + Docker Scout CRITICAL/HIGH scan of `:latest` artifact | `image` (required), `trivyignore` |
 | `push.yml` | Multi-platform push to Docker Hub | `image` (required), `staging-use-timestamp` |
 
 ## Usage
@@ -68,6 +68,21 @@ The `test` job (and optional `smoke` job) remain in each repo's `ci.yml` since t
 | ----- | ---- | ------- | ----------- |
 | `image` | string | required | Docker Hub image name (scans `:latest` tag) |
 | `trivyignore` | string | `''` | Path to `.trivyignore.yaml`; skipped when empty |
+
+Runs Trivy and Docker Scout; fails if either reports an unreviewed
+CRITICAL/HIGH finding. Each scanner still runs even if the other failed
+(deferred exit), so a run reports both scanners' findings together.
+
+Scout has no input for an ignore file; a caller repo instead provides,
+at its root:
+
+- `.scout.vex.json` — an OpenVEX document for verified false positives,
+  loaded automatically when present.
+- `.scoutignore` — CVE/GHSA ids reviewed and accepted as currently
+  unfixable, one per line, `#` starts a comment. Scout's findings are
+  filtered against this list before the step decides pass/fail.
+
+A caller with neither file fails on any HIGH/CRITICAL Scout finding.
 
 ### `push.yml`
 

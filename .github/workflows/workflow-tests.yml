@@ -21,3 +21,10 @@ jobs:
             -v "$PWD:/repo:ro" \
             -w /repo \
             bats/bats:1.13.0 test/tag-floating.bats
+
+      - name: Test the Scout scan stage
+        run: |
+          docker run --rm \
+            -v "$PWD:/repo:ro" \
+            -w /repo \
+            bats/bats:1.13.0 test/scan-scout.bats

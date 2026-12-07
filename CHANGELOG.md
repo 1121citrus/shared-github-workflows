@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `scan.yml`: add a Docker Scout CRITICAL/HIGH CVE scan alongside Trivy.
+  Previously this workflow ran Trivy only, so Docker Scout findings were
+  never gated in CI even on repos whose local `build` script already
+  treats Scout as a gating scan. The
+  Scout step installs the `docker-scout` CLI plugin (not present on
+  GitHub-hosted runners' plain Docker Engine), then mirrors the local
+  `build` script's Stage 4c exactly: loads a caller repo's
+  `.scout.vex.json` if present, filters Scout's HIGH/CRITICAL findings
+  against its `.scoutignore` if present, and fails only on a finding in
+  neither. A caller with neither file fails on any HIGH/CRITICAL Scout
+  finding. Both the Trivy and Scout steps now `continue-on-error`, and a
+  final gate step fails the job if either found an unreviewed finding
+  (deferred exit, the same rule the local `build` script already
+  applies) — one scanner failing no longer hides the other's report.
+- `workflow-tests.yml`: also run the new `test/scan-scout.bats`.
+- `README.md`: document `scan.yml`'s Scout behavior and the
+  `.scout.vex.json`/`.scoutignore` convention.
+- `test/scan-scout.bats`: new. Static checks that both scan steps
+  `continue-on-error` and that the gate step checks both outcomes;
+  behavioral checks (stubbed `docker`) that the extracted Scout script
+  passes a blessed finding, fails an unreviewed one, fails with no
+  `.scoutignore` present at all, passes a clean report, and skips
+  cleanly when the scout-cli image is unavailable.
+
+Held on `dev`, not yet promoted to `main`: the floating `v1` tag only
+advances after a push to `main` (see `CONTRIBUTING.md`), so every repo
+currently pinned to `pipeline.yml@v1` keeps today's Trivy-only scan
+until this is promoted. A survey of this org's Docker-image repos found
+five already on `pipeline.yml@v1` with no `.scoutignore`
+(`aws-backup-base`, `github-cli`, `rotate-aws-backups`, `usb-explore`,
+`bwx`) — their next CI run after promotion would fail on any
+unreviewed Scout HIGH/CRITICAL finding with no local history of having
+run Scout at all. Promote this at the next CVE remediation cycle,
+alongside reviewing those five repos' Scout findings, not as a
+standalone release.
+
 ## [1.3.5] - 2026-11-23
 
 ### Changed
