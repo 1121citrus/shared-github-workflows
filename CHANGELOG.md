@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-08
+
 ### Added
 
 - `lib/citrus-build/`: the citrus build library, the shared `./build` for
@@ -103,26 +105,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   all, passes a clean report, and skips cleanly when the scout-cli
   image is unavailable.
 
-Held on `dev`, not yet promoted to `main`: the floating `v1` tag only
-advances after a push to `main` (see `CONTRIBUTING.md`), so every repo
-currently pinned to `pipeline.yml@v1` keeps today's Trivy-only scan
-until this is promoted. A survey of this org's Docker-image repos found
-five already on `pipeline.yml@v1` with no `.scoutignore`
-(`aws-backup-base`, `github-cli`, `rotate-aws-backups`, `usb-explore`,
-`bwx`) — their next CI run after promotion would fail on any
-unreviewed Scout HIGH/CRITICAL finding with no local history of having
-run Scout at all. `bwx`, `pfsense-backup`, and `rotate-aws-backups` also
-currently fail the new Grype gate; those three repos' findings are
-being remediated directly rather than promoted around.
-
-Known discrepancy, not addressed here: this workflow's Scout step is
-always gating for every caller, but four of this org's repos
-(`aws-backup-base`, `bwx`, `github-cli`, `rotate-aws-backups`)
-deliberately treat Scout as advisory in their local `build` script.
-Promoting this workflow as-is overrides that per-repo choice for
-all four. Fixing it means adding a per-caller gating input to `pipeline.yml`
-and `scan.yml`, passed from each repo's `ci.yml` — a separate,
-larger change, flagged here rather than done silently.
+Effect on callers: a repository on `pipeline.yml@v1` gets the Scout and
+Grype gates at its next CI run. Five such repositories have no
+`.scoutignore` (`aws-backup-base`, `bwx`, `github-cli`,
+`rotate-aws-backups`, `usb-explore`), so any HIGH or CRITICAL Scout
+finding fails their CI until it is fixed or reviewed. Four of them
+(`aws-backup-base`, `bwx`, `github-cli`, `rotate-aws-backups`) treated
+Scout as advisory in their local `build` script; CI now gates it for
+every caller, which is the intended rule (every scanner gates release
+and candidate tags).
 
 ## [1.3.5] - 2026-11-23
 
@@ -319,7 +310,8 @@ larger change, flagged here rather than done silently.
   semver sub-tags; staging SHA/timestamp tag modes
 - `release-please.yml`: reusable release-please automation
 
-[Unreleased]: https://github.com/1121citrus/shared-github-workflows/compare/v1.3.5...HEAD
+[Unreleased]: https://github.com/1121citrus/shared-github-workflows/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/1121citrus/shared-github-workflows/compare/v1.3.5...v1.4.0
 [1.3.5]: https://github.com/1121citrus/shared-github-workflows/compare/v1.3.4...v1.3.5
 [1.3.4]: https://github.com/1121citrus/shared-github-workflows/compare/v1.3.3...v1.3.4
 [1.3.3]: https://github.com/1121citrus/shared-github-workflows/compare/v1.3.2...v1.3.3
