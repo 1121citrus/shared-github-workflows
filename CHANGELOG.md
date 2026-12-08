@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-08
+
+### Fixed
+
+- `lib/citrus-build`: the `_timed` watchdog no longer leaves a `sleep`
+  process running after a build. A stop signal that arrived just after
+  the watchdog started its sleep, but before it saved the sleep's
+  process ID, left the sleep running; the test that checks for stray
+  sleeps failed about once in 25 runs. The watchdog now kills and
+  reaps its own jobs.
+- `lib/citrus-build`: the toolchain phase removes its temporary state
+  directory through a function trap instead of a trap string with the
+  expanded path, so the library passes projects that forbid
+  string traps.
+
 ## [1.6.0] - 2026-12-08
 
 ### Added
@@ -368,7 +383,8 @@ and candidate tags).
   semver sub-tags; staging SHA/timestamp tag modes
 - `release-please.yml`: reusable release-please automation
 
-[Unreleased]: https://github.com/1121citrus/shared-github-workflows/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/1121citrus/shared-github-workflows/compare/v1.6.1...HEAD
+[1.6.1]: https://github.com/1121citrus/shared-github-workflows/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/1121citrus/shared-github-workflows/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/1121citrus/shared-github-workflows/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/1121citrus/shared-github-workflows/compare/v1.3.5...v1.4.0
