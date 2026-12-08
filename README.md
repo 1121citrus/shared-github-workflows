@@ -8,7 +8,7 @@ Reusable GitHub Actions workflows for [1121citrus](https://github.com/1121citrus
 | -------- | ------- | ---------- |
 | `lint.yml` | Hadolint, ShellCheck, markdownlint-cli | `node-syntax-check-file` (optional) |
 | `build.yml` | Build image, upload `docker-image` artifact | `image` (required), `inject-metadata` |
-| `scan.yml` | Trivy + Docker Scout CRITICAL/HIGH scan of `:latest` artifact | `image` (required), `trivyignore` |
+| `scan.yml` | Trivy, Docker Scout, and Grype CRITICAL/HIGH scans of the `:latest` artifact | `image` (required), `trivyignore` |
 | `push.yml` | Multi-platform push to Docker Hub | `image` (required), `staging-use-timestamp` |
 
 ## Usage
@@ -31,6 +31,7 @@ jobs:
     uses: 1121citrus/shared-github-workflows/.github/workflows/scan.yml@v1
     with:
       image: 1121citrus/myapp
+    secrets: inherit
 
   push:
     needs: [test, scan]
@@ -74,6 +75,13 @@ any reports an unreviewed HIGH/CRITICAL finding, and each still runs
 even if another failed (deferred exit), so a run reports every
 scanner's findings together.
 
+Docker Scout needs a Docker Hub login. Pass the `DOCKERHUB_USERNAME` and
+`DOCKERHUB_TOKEN` secrets (`secrets: inherit`); without them, Scout is
+skipped with a warning and the other checks still gate. The step
+installs a pinned Scout release, checked against its SHA-256. A Scout
+failure that reports no finding, such as an authentication error,
+fails the gate.
+
 Scout has no input for an ignore file; a caller repo instead provides,
 at its root:
 
@@ -90,14 +98,6 @@ Grype instead uses its own native `--config` support: a caller repo's
 high`, matching Trivy's `HIGH,CRITICAL` and Scout's `critical,high`). A
 caller with no `.grype.yaml` fails on any HIGH/CRITICAL Grype finding,
 same as Scout.
-
-Through 2026-12-07 this Grype step, and the matching Stage 4b in the
-generated local `build` script, never actually enforced this: neither passed
-`--fail-on`/`--fail-on-severity`, and neither checked Grype's own exit
-code, despite each one's own "gating" comment. Grype's exit code is 0
-even against a
-known-vulnerable image unless that flag is set (verified directly).
-Both are now fixed to match the label.
 
 ### `push.yml`
 

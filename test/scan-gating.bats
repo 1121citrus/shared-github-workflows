@@ -1,6 +1,8 @@
 #!/usr/bin/env bats
-# Guard the Scout and Grype stages' deferred-exit wiring and ignore-list
-# filters.
+# Guard the scan job: the Scout and Grype steps, their
+# deferred-exit wiring, and the Scout ignore-list filter.
+
+bats_require_minimum_version 1.5.0
 
 WORKFLOW="${BATS_TEST_DIRNAME}/../.github/workflows/scan.yml"
 
@@ -87,6 +89,13 @@ EOF
     chmod +x "${BATS_TEST_TMPDIR}/docker"
 }
 
+# Run an extracted step script the way GitHub Actions runs `shell: bash`
+# (bash --noprofile --norc -eo pipefail), so a command that fails outside
+# a condition ends the script here exactly as it would in CI.
+_run_step() {
+    run bash --noprofile --norc -eo pipefail "$@"
+}
+
 @test "scout script passes when every HIGH finding is in .scoutignore" {
     local script="${BATS_TEST_TMPDIR}/scout.sh"
     _extract_scout_script "${script}"
@@ -95,7 +104,23 @@ EOF
     cd "${BATS_TEST_TMPDIR}"
     printf 'CVE-2021-33503\n' > .scoutignore
 
-    PATH="${BATS_TEST_TMPDIR}:${PATH}" run bash "${script}"
+    SCOUT_READY=true PATH="${BATS_TEST_TMPDIR}:${PATH}" _run_step "${script}"
+    [[ "${status}" -eq 0 ]]
+    [[ "${output}" == *'every HIGH/CRITICAL finding is reviewed'* ]]
+}
+
+@test "scout script passes when the last of several findings is reviewed" {
+    local script="${BATS_TEST_TMPDIR}/scout.sh"
+    _extract_scout_script "${script}"
+    _stub_docker '    ✗ HIGH CVE-2021-00001 [First]
+    ✗ CRITICAL CVE-2021-00002 [Second]' 1
+
+    cd "${BATS_TEST_TMPDIR}"
+    # Blank and comment-only lines last: under bash -e, a loop whose
+    # last body command is a false test would end the script.
+    printf 'CVE-2021-00002\nCVE-2021-00001\n# reviewed\n\n' > .scoutignore
+
+    SCOUT_READY=true PATH="${BATS_TEST_TMPDIR}:${PATH}" _run_step "${script}"
     [[ "${status}" -eq 0 ]]
     [[ "${output}" == *'every HIGH/CRITICAL finding is reviewed'* ]]
 }
@@ -108,7 +133,7 @@ EOF
     cd "${BATS_TEST_TMPDIR}"
     printf 'CVE-2021-33503\n' > .scoutignore
 
-    PATH="${BATS_TEST_TMPDIR}:${PATH}" run bash "${script}"
+    SCOUT_READY=true PATH="${BATS_TEST_TMPDIR}:${PATH}" _run_step "${script}"
     [[ "${status}" -ne 0 ]]
     [[ "${output}" == *'unreviewed HIGH/CRITICAL finding'*'CVE-2099-00001'* ]]
 }
@@ -120,7 +145,7 @@ EOF
 
     cd "${BATS_TEST_TMPDIR}"
 
-    PATH="${BATS_TEST_TMPDIR}:${PATH}" run bash "${script}"
+    SCOUT_READY=true PATH="${BATS_TEST_TMPDIR}:${PATH}" _run_step "${script}"
     [[ "${status}" -ne 0 ]]
     [[ "${output}" == *'CVE-2099-00002'* ]]
 }
@@ -132,18 +157,85 @@ EOF
 
     cd "${BATS_TEST_TMPDIR}"
 
-    PATH="${BATS_TEST_TMPDIR}:${PATH}" run bash "${script}"
+    SCOUT_READY=true PATH="${BATS_TEST_TMPDIR}:${PATH}" _run_step "${script}"
     [[ "${status}" -eq 0 ]]
 }
 
-@test "scout script skips cleanly when the scout-cli image is unavailable" {
+@test "scout script fails, with Scout's output, when Scout fails without a finding" {
     local script="${BATS_TEST_TMPDIR}/scout.sh"
     _extract_scout_script "${script}"
-    _stub_docker 'Error: failed to resolve docker/scout-cli' 1
+    _stub_docker "docker: 'scout' is not a docker command." 125
 
     cd "${BATS_TEST_TMPDIR}"
 
-    PATH="${BATS_TEST_TMPDIR}:${PATH}" run bash "${script}"
+    SCOUT_READY=true PATH="${BATS_TEST_TMPDIR}:${PATH}" _run_step "${script}"
+    [[ "${status}" -eq 1 ]]
+    [[ "${output}" == *"'scout' is not a docker command"* ]]
+    [[ "${output}" == *'Scout failed (status 125) without reporting a finding'* ]]
+}
+
+@test "scout script skips, without calling docker, when there is no login" {
+    local script="${BATS_TEST_TMPDIR}/scout.sh"
+    _extract_scout_script "${script}"
+    _stub_docker '    ✗ HIGH CVE-2099-00003 [Must not be reached]' 1
+
+    cd "${BATS_TEST_TMPDIR}"
+
+    SCOUT_READY=false PATH="${BATS_TEST_TMPDIR}:${PATH}" _run_step "${script}"
     [[ "${status}" -eq 0 ]]
-    [[ "${output}" == *'Scout scan skipped: docker/scout-cli image unavailable.'* ]]
+    [[ "${output}" == *'Scout scan skipped: no Docker Hub login'* ]]
+    [[ "${output}" != *'CVE-2099-00003'* ]]
+}
+
+_extract_install_script() {
+    _extract_step_script '^      - name: Install Docker Scout CLI$' "${1}"
+}
+
+@test "Scout install pins a release archive by SHA-256 and pipes nothing into a shell" {
+    local install="${BATS_TEST_TMPDIR}/install.sh"
+    _extract_install_script "${install}"
+
+    run ! grep -qE '\|[[:space:]]*(ba)?sh\b' "${install}"
+    grep -q 'sha256sum --check --strict' "${install}"
+    # Without `shell: bash`, Actions runs `bash -e` with no pipefail.
+    sed -n '/^      - name: Install Docker Scout CLI$/,/^        run: |$/p' \
+        "${WORKFLOW}" | grep -qx '        shell: bash'
+    grep -qE '^          SCOUT_VERSION: [0-9]+\.[0-9]+\.[0-9]+$' "${WORKFLOW}"
+    grep -qE '^          SCOUT_SHA256: [0-9a-f]{64}$' "${WORKFLOW}"
+}
+
+@test "Scout install reports not ready, and downloads nothing, without credentials" {
+    local install="${BATS_TEST_TMPDIR}/install.sh"
+    _extract_install_script "${install}"
+    printf '#!/usr/bin/env bash\necho curl-called\nexit 0\n' \
+        > "${BATS_TEST_TMPDIR}/curl"
+    chmod +x "${BATS_TEST_TMPDIR}/curl"
+
+    GITHUB_OUTPUT="${BATS_TEST_TMPDIR}/output" DOCKERHUB_USERNAME='' \
+        DOCKERHUB_TOKEN='' PATH="${BATS_TEST_TMPDIR}:${PATH}" \
+        _run_step "${install}"
+    [[ "${status}" -eq 0 ]]
+    [[ "${output}" == *'::warning::Docker Scout skipped'* ]]
+    [[ "${output}" != *'curl-called'* ]]
+    grep -qx 'ready=false' "${BATS_TEST_TMPDIR}/output"
+}
+
+@test "Scout install fails when the download fails" {
+    local install="${BATS_TEST_TMPDIR}/install.sh"
+    _extract_install_script "${install}"
+    printf '#!/usr/bin/env bash\necho "curl: (22) 404" >&2\nexit 22\n' \
+        > "${BATS_TEST_TMPDIR}/curl"
+    chmod +x "${BATS_TEST_TMPDIR}/curl"
+
+    GITHUB_OUTPUT="${BATS_TEST_TMPDIR}/output" DOCKERHUB_USERNAME=user \
+        DOCKERHUB_TOKEN=token RUNNER_TEMP="${BATS_TEST_TMPDIR}" \
+        SCOUT_VERSION=1.0.0 SCOUT_SHA256=0 \
+        PATH="${BATS_TEST_TMPDIR}:${PATH}" _run_step "${install}"
+    [[ "${status}" -eq 22 ]]
+    run ! grep -q ready=true "${BATS_TEST_TMPDIR}/output"
+}
+
+@test "pipeline passes the Docker Hub secrets to the scan job" {
+    local pipeline="${BATS_TEST_DIRNAME}/../.github/workflows/pipeline.yml"
+    sed -n '/^  scan:$/,/^  # ──/p' "${pipeline}" | grep -qx '    secrets: inherit'
 }

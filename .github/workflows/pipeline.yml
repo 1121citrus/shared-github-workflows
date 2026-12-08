@@ -300,6 +300,7 @@ jobs:
     with:
       image: ${{ inputs.image }}
       trivyignore: ${{ inputs.trivyignore }}
+    secrets: inherit
 
   # ── Stage 5: Push to Docker Hub ─────────────────────────────────────────────
   # Default: runs only on v* tag pushes after all gate stages pass.

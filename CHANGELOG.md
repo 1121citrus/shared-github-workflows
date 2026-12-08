@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `scan.yml`: the Docker Scout scan never ran in CI. The install step
+  piped `curl` into `sh` from a pinned commit that does not exist in
+  `docker/scout-cli`; `curl` got a 404, and without `pipefail` the step
+  passed with nothing installed. The step now downloads Scout 1.30.0's
+  release archive, checks its SHA-256, and fails when either fails.
+  (Pinning `install.sh` never pinned Scout: it installs the latest
+  release.)
+- `scan.yml`: the Scout step failed on every finding, reviewed or not,
+  and printed nothing. Actions runs it with `bash -e`, so the failing
+  `docker scout cves` command substitution ended the script before its
+  status handling; three loops whose last command was a false test
+  did the same. A Scout failure that reports no finding (an
+  authentication error, for example) now fails the gate with Scout's
+  output, as in the library, instead of passing as "every finding
+  reviewed".
+- `scan.yml` and `pipeline.yml`: Scout needs a Docker Hub login, which
+  the scan job never had. `pipeline.yml` now passes the caller's
+  secrets to the scan job, and `scan.yml` declares
+  `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` and logs in with them.
+  Without them, Scout is skipped with a warning.
+- `test/scan-gating.bats`: runs each extracted step script the way
+  Actions does (`bash -eo pipefail`), which these defects needed, and
+  covers the install step and the login skip.
+
 ## [1.4.0] - 2026-12-08
 
 ### Added
