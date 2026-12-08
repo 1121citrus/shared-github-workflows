@@ -28,3 +28,10 @@ jobs:
             -v "$PWD:/repo:ro" \
             -w /repo \
             bats/bats:1.13.0 test/scan-gating.bats
+
+      - name: Test the citrus build library
+        run: |
+          docker run --rm \
+            -v "$PWD:/repo:ro" \
+            -w /repo \
+            bats/bats:1.13.0 test/citrus-build.bats

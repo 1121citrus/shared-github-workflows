@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# build — local CI equivalent for this repository: lint, build, test, scan,
+# and (with --push) publish its image. Run ./build --help for the options.
+#
+# This file is copied from the citrus build library. Settings belong in
+# build.conf, customizations in build.hooks.sh; see
+# lib/citrus-build/README.md.
+#
+# Copyright (C) 2025-2026 James Hanlon [mailto:jim@hanlonsoftware.com]
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+set -euo pipefail
+
+if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) ))
+then
+    printf 'build requires bash 4.4 or later (found %s)\n' \
+        "${BASH_VERSION}" >&2
+    exit 1
+fi
+
+# shellcheck source=lib/citrus-build/build.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/lib/citrus-build/build.sh"
+citrus_build_main "$@"

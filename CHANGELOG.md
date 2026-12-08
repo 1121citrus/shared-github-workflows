@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `lib/citrus-build/`: the citrus build library, the shared `./build` for
+  the image repositories. A repository vendors the directory unchanged,
+  copies `build.entry` to `build`, and describes itself in `build.conf`;
+  `build.hooks.sh` can replace any stage function. It runs the same
+  stages as the generated `build` scripts it replaces, with three
+  differences: a dry run no longer runs `scc` for the metrics
+  advisement, the entrypoint smoke check's dry run shows the real image
+  instead of unexpanded variables, and the scan timeout no longer leaves
+  a `sleep` process running after each timed scan. `VERSION` records a
+  SHA-256 for each vendored file, written by
+  `dev/bin/citrus-build-version`.
+- `test/citrus-build.bats`: unit tests for the library with a stub
+  `docker`, run by `workflow-tests.yml`.
+
 ### Changed
 
 - `scan.yml`: add a Docker Scout CRITICAL/HIGH CVE scan alongside Trivy.

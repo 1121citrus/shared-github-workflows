@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# citrus-build-version — write lib/citrus-build/VERSION: the library's
+# version and the SHA-256 of each file a repository vendors.
+#
+# Usage:
+#   dev/bin/citrus-build-version [--check | VERSION]
+#
+# VERSION defaults to the one already recorded. Run it after changing any
+# file in lib/citrus-build/; test/citrus-build.bats fails while it is
+# stale. --check prints nothing and exits 1 when VERSION is stale.
+
+set -o errexit -o nounset -o pipefail
+
+# A fixed collation keeps the file order the same on every host.
+export LC_ALL=C
+
+LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../lib/citrus-build" && pwd)"
+
+# Print the SHA-256 of a file.
+# Args:
+#   $1 - file path
+# Returns:
+#   0 and writes the hex digest to stdout
+sha256-of() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | cut -d ' ' -f 1
+    else
+        shasum -a 256 "$1" | cut -d ' ' -f 1
+    fi
+}
+
+# Print the VERSION file content for a version.
+# Args:
+#   $1 - library version
+# Returns:
+#   0 and writes the content to stdout
+render() {
+    local file
+    printf '# citrus build library: its version and the SHA-256 of each file a\n'
+    printf '# repository vendors. Written by dev/bin/citrus-build-version.\n'
+    printf 'version %s\n' "$1"
+    for file in "${LIB_DIR}"/*; do
+        [[ "$(basename "${file}")" == "VERSION" ]] && continue
+        printf 'sha256 %s %s\n' "$(sha256-of "${file}")" "$(basename "${file}")"
+    done
+}
+
+# Write or check VERSION.
+# Args:
+#   $1 - --check, or a version (optional)
+# Returns:
+#   0 on success; 1 when --check finds VERSION stale
+main() {
+    local current="unreleased"
+    [[ -f "${LIB_DIR}/VERSION" ]] \
+        && current="$(sed -n 's/^version //p' "${LIB_DIR}/VERSION")"
+
+    if [[ "${1:-}" == "--check" ]]; then
+        [[ "$(render "${current}")" == "$(cat "${LIB_DIR}/VERSION")" ]]
+        return
+    fi
+    render "${1:-${current}}" > "${LIB_DIR}/VERSION"
+}
+
+main "$@"
