@@ -1535,6 +1535,53 @@ cb_finish() {
 }
 
 # ---------------------------------------------------------------------------
+# Hooks: optional hook_<name> functions in build.hooks.sh
+# ---------------------------------------------------------------------------
+# The hook names, in the order the build calls them.
+_CB_HOOKS=(pre_lint lint_extra pre_build post_build test_extra smoke_extra
+    scan_extra report_extra)
+
+# Record a gating failure from a hook, the way the gating scans do: the
+# build goes on through the advisory stages, then fails, and never pushes.
+# Args:
+#   $1 - exit status for the build (optional, default 1)
+# Returns:
+#   0
+cb_gate_fail() {
+    _gate_failed=1
+    _gate_exit="${1:-1}"
+}
+
+# Stop when build.hooks.sh defines a hook_ function that is not a hook,
+# so a misspelled hook fails loudly instead of never running.
+# Args:
+#   None
+# Returns:
+#   0 when every hook_ function is known; exits 1 otherwise
+_cb_check_hooks() {
+    local name
+    while read -r _ _ name; do
+        [[ "${name}" == hook_* ]] || continue
+        _cb_contains "${name#hook_}" "${_CB_HOOKS[@]}" \
+            || _cb_die "build.hooks.sh defines ${name}, which is not a hook;" \
+                "hooks are: ${_CB_HOOKS[*]/#/hook_}"
+    done < <(declare -F)
+}
+
+# Call hook_<name> when it is defined and the condition is true.
+# Args:
+#   $1 - condition: true or false (a stage's switch)
+#   $2 - hook name, without the hook_ prefix
+# Returns:
+#   0; a failing hook stops the build
+_cb_hook_when() {
+    [[ "$1" == "true" ]] || return 0
+    declare -F "hook_$2" >/dev/null || return 0
+    echo "==> Hook: hook_$2" >&2
+    "hook_$2"
+}
+
+# ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 # Load the settings, parse the arguments, and run every stage in order.
@@ -1557,15 +1604,23 @@ citrus_build_main() {
         source "${script_dir}/build.hooks.sh"
     fi
 
+    _cb_check_hooks
+
     _cb_runtime_defaults
     _cb_parse_args "$@"
     _cb_post_parse
     cb_banner
 
+    _cb_hook_when "${LINT}" pre_lint
     cb_stage_lint
+    _cb_hook_when "${LINT}" lint_extra
+    _cb_hook_when true pre_build
     cb_stage_build
+    _cb_hook_when true post_build
     cb_stage_test
+    _cb_hook_when "${TEST}" test_extra
     cb_stage_smoke
+    _cb_hook_when "${SMOKE}" smoke_extra
     cb_stage_coverage_own_image
     cb_stage_staging
     cb_scan_archive
@@ -1573,12 +1628,14 @@ citrus_build_main() {
     cb_stage_scan_trivy
     cb_stage_scan_grype
     cb_stage_scan_scout
+    _cb_hook_when "${SCAN}" scan_extra
     cb_scan_cleanup
     cb_stage_advise_scout
     cb_stage_advise_dive
     cb_stage_coverage
     cb_stage_advise_metrics
     cb_stage_advise_churn
+    _cb_hook_when true report_extra
     cb_stage_push
     cb_finish
 }

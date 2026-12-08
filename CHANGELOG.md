@@ -20,6 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a `sleep` process running after each timed scan. `VERSION` records a
   SHA-256 for each vendored file, written by
   `dev/bin/citrus-build-version`.
+- `lib/citrus-build`: named hooks. `build.hooks.sh` can define
+  `hook_pre_lint`, `hook_lint_extra`, `hook_pre_build`, `hook_post_build`,
+  `hook_test_extra`, `hook_smoke_extra`, `hook_scan_extra`, and
+  `hook_report_extra`; each runs at a fixed point and is skipped with its
+  stage. `cb_gate_fail` lets a scan hook fail the gate. A misspelled
+  `hook_` function stops the build.
 - `test/citrus-build.bats`: unit tests for the library with a stub
   `docker`, run by `workflow-tests.yml`.
 

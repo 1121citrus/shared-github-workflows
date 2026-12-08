@@ -10,7 +10,7 @@ does on a workstation what the shared CI pipeline does on GitHub.
 - [Files in a repository](#files-in-a-repository)
 - [Settings: build.conf](#settings-buildconf)
 - [Stages](#stages)
-- [Change a stage: build.hooks.sh](#change-a-stage-buildhookssh)
+- [Customize the build: build.hooks.sh](#customize-the-build-buildhookssh)
 - [Update the library](#update-the-library)
 - [Develop the library](#develop-the-library)
 
@@ -44,7 +44,8 @@ release scan.
 - `lib/citrus-build/`: this directory, copied unchanged. Owned by the
   library.
 - `build.conf`: the repository's settings. Owned by the repository.
-- `build.hooks.sh` (optional): replacements for library functions.
+- `build.hooks.sh` (optional): hooks and replacements for library
+  functions.
   Owned by the repository.
 
 Never edit the files under `lib/citrus-build/` in a repository.
@@ -181,31 +182,62 @@ once when it is switched off.
 Stage 4c filters Scout's findings through `.scoutignore`. Stage 6
 rebuilds for every platform, with an SBOM and provenance attestation.
 
-Stages, smoke commands, and replacement functions can read
+Stages, smoke commands, hooks, and replacement functions can read
 `script_dir` (the repository), `full_image` (`REGISTRY/IMAGE_NAME`),
 `VERSION`, and `DRY_RUN`, and can call `run` (runs a command, or prints
 it in a dry run).
 
-## Change a stage: build.hooks.sh
+## Customize the build: build.hooks.sh
 
-`build.hooks.sh` is sourced after the library and `build.conf`. A
-function defined there replaces the library function of the same name,
-for this repository only:
+`build.hooks.sh` is optional. It is sourced after the library and
+`build.conf`, and can do two things for this repository only: add steps
+with named hooks, and replace library functions. Prefer a hook.
+
+### Hooks
+
+Define a function named after a hook, and the build calls it at that
+point. A hook belongs to a stage and is skipped when the stage is
+switched off.
+
+| Hook | Called | Skipped with |
+| --- | --- | --- |
+| `hook_pre_lint` | Before stage 1 | `--no-lint` |
+| `hook_lint_extra` | After stage 1 | `--no-lint` |
+| `hook_pre_build` | Before stage 2 | (never) |
+| `hook_post_build` | After stage 2 | (never) |
+| `hook_test_extra` | After stage 3 | `--no-test` |
+| `hook_smoke_extra` | After stage 3b | `--no-smoke`, or no smoke stage |
+| `hook_scan_extra` | After stage 4c | `--no-scan` |
+| `hook_report_extra` | After the advisory stages | (never) |
+
+- Hooks run in a dry run too, so run commands through `run`, which only
+  prints them in a dry run.
+- A hook that fails stops the build, like a stage does.
+- `hook_scan_extra` can fail the gate with `cb_gate_fail [STATUS]`: the
+  build continues through the advisory stages, then fails with STATUS
+  (default 1), and `--push` refuses to publish. The image archive is
+  still at `${_scan_tar}` during this hook.
+- A `hook_` function whose name is not in the table stops the build, so
+  a misspelled hook cannot silently never run.
 
 ```bash
-# build.hooks.sh — repository-specific build changes.
+# build.hooks.sh — repository-specific build steps.
 
-# Lint the Node entry point as well as the usual targets.
-cb_stage_lint() {
-    [[ "${LINT}" == "true" ]] || return 0
-    echo "==> Stage 1: Lint (with node --check)" >&2
-    run docker run --rm -v "${script_dir}/src:/src:ro" node:22.12.0-alpine \
-        node --check /src/index.js
+# Check the Node entry point's syntax along with the other linters.
+hook_lint_extra() {
+    echo "    node --check src/index.js" >&2
+    run docker run --rm -v "${script_dir}/src:/src:ro" \
+        node:22.12.0-alpine node --check /src/index.js
 }
 ```
 
-Replace as little as possible: a replaced function no longer receives
-library fixes to it.
+### Replace a library function
+
+A function defined in `build.hooks.sh` with the name of a library
+function, such as `cb_stage_lint`, replaces it. Replace as little as
+possible: a replaced function no longer receives library fixes. Hooks
+are called from `citrus_build_main`, not from the stages, so they still
+run around a replaced stage.
 
 ## Update the library
 

@@ -322,3 +322,73 @@ build() {
         grep -q -E "^sha256 [0-9a-f]{64} ${file}$" "${LIB_DIR}/VERSION"
     done
 }
+
+# Write build.hooks.sh defining every named hook; each prints its name.
+write_all_hooks() {
+    local hook
+    : > "${REPO}/build.hooks.sh"
+    for hook in pre_lint lint_extra pre_build post_build test_extra \
+        smoke_extra scan_extra report_extra; do
+        printf 'hook_%s() { echo "HOOK %s" >&2; }\n' "${hook}" "${hook}" \
+            >> "${REPO}/build.hooks.sh"
+    done
+}
+
+@test "every named hook runs once, at its point between the stages" {
+    write_conf 'SMOKE_TYPE=entrypoint' 'SMOKE_ENTRYPOINT=/bin/demo'
+    write_all_hooks
+    run build --dry-run --version 1.2.3 --advise all
+    [[ "${status}" -eq 0 ]]
+    local sequence
+    sequence=$(grep -E '^(==> Stage [0-9a-z]+:|HOOK )' <<< "${output}" \
+        | sed -E 's/^==> (Stage [0-9a-z]+):.*/\1/' | tr '\n' ',')
+    [[ "${sequence}" == "HOOK pre_lint,Stage 1,HOOK lint_extra,HOOK pre_build,Stage 2,HOOK post_build,Stage 3,HOOK test_extra,Stage 3b,HOOK smoke_extra,Stage 4a,Stage 4,Stage 4b,Stage 4c,HOOK scan_extra,Stage 5c,Stage 5f,HOOK report_extra," ]] \
+        || { echo "sequence: ${sequence}"; return 1; }
+}
+
+@test "a stage's hooks are skipped when the stage is switched off" {
+    write_all_hooks
+    run build --dry-run --version 1.2.3 --no-lint --no-test --no-scan
+    [[ "${status}" -eq 0 ]]
+    local hook
+    for hook in pre_lint lint_extra test_extra smoke_extra scan_extra; do
+        [[ "${output}" != *"HOOK ${hook}"* ]] || { echo "ran: ${hook}"; return 1; }
+    done
+    [[ "${output}" == *"HOOK pre_build"* ]]
+    [[ "${output}" == *"HOOK report_extra"* ]]
+}
+
+@test "a misspelled hook stops the build and names the known hooks" {
+    printf 'hook_pre_lnt() { :; }\n' > "${REPO}/build.hooks.sh"
+    run build --dry-run
+    [[ "${status}" -eq 1 ]]
+    [[ "${output}" == *"defines hook_pre_lnt, which is not a hook"* ]]
+    [[ "${output}" == *"hook_pre_lint hook_lint_extra"* ]]
+}
+
+@test "a failing hook stops the build" {
+    printf 'hook_post_build() { return 3; }\n' > "${REPO}/build.hooks.sh"
+    run build --dry-run --version 1.2.3
+    [[ "${status}" -eq 3 ]]
+    [[ "${output}" != *"Stage 3: Test"* ]]
+}
+
+@test "cb_gate_fail in a scan hook fails the build after the advisements" {
+    printf 'hook_scan_extra() { cb_gate_fail 4; }\n' > "${REPO}/build.hooks.sh"
+    run build --version 1.2.3 --no-lint --no-test --advise dive
+    [[ "${status}" -eq 4 ]]
+    [[ "${output}" == *"Stage 5c: Advise (Dive)"* ]]
+    [[ "${output}" == *"FAILED: 1121citrus/demo:1.2.3"* ]]
+    run build --version 1.2.3 --no-lint --no-test --push
+    [[ "${status}" -eq 4 ]]
+    [[ "${output}" == *"refusing to push"* ]]
+}
+
+@test "hooks run in a dry run and can use run to print their commands" {
+    printf 'hook_lint_extra() { run docker run --rm node:22.12.0-alpine node --check /src/x.js; }\n' \
+        > "${REPO}/build.hooks.sh"
+    run build --dry-run --version 1.2.3 --no-test --no-scan
+    [[ "${status}" -eq 0 ]]
+    [[ "${output}" == *"[DRY RUN] docker run --rm node:22.12.0-alpine node --check /src/x.js"* ]]
+    run ! grep -q node "${DOCKER_LOG}"
+}

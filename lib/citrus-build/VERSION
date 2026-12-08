@@ -1,6 +1,6 @@
 # citrus build library: its version and the SHA-256 of each file a
 # repository vendors. Written by dev/bin/citrus-build-version.
 version unreleased
-sha256 0b1b5624b73aa4b790fa9a1dda41f90bd69bb284eb35757690aa650b714eaa37 README.md
+sha256 f14f490149def7c290e8b77ed3cf39a404e64bf2d9066b7a582b17d0aaa36ded README.md
 sha256 5b64a2d48afe02496f880b008aaa94b96ca2e520ca7e7f469ef819036d8aa0b7 build.entry
-sha256 11cac1119c74465b64a1cb991c7c819c514622c81349fe25c8b2e3ad87517148 build.sh
+sha256 fe7b59c5181173a794624cd4f3e585bf9125fed630f91726f29c6a2fa8ab7c78 build.sh
