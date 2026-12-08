@@ -15,6 +15,20 @@
 # library passes to `docker run` are resolved by that daemon, so the
 # repository and /tmp are mounted at the same paths inside the container.
 
+# Remove the state directory of this build, if any. The EXIT trap calls
+# this function, so the path is read when the trap fires and never
+# becomes part of the trap's code.
+# Args:
+#   None
+# Returns:
+#   0
+cb_toolchain_cleanup() {
+    if [ -n "${_CB_TOOLCHAIN_STATE:-}" ]; then
+        rm -rf -- "${_CB_TOOLCHAIN_STATE}"
+    fi
+    return 0
+}
+
 # Run the build's stages, except Docker Scout, in the toolchain image.
 # Args:
 #   $1 - repository path; $2 - state directory; $3 - image reference
@@ -100,8 +114,8 @@ cb_toolchain_main() {
 
     # The state directory is under /tmp, which the container shares.
     state=$(mktemp -d /tmp/citrus-build-XXXXXX)
-    # shellcheck disable=SC2064  # Expand now: state is local.
-    trap "rm -rf '${state}'" EXIT
+    _CB_TOOLCHAIN_STATE="${state}"
+    trap cb_toolchain_cleanup EXIT
 
     cb_toolchain_container "${repo}" "${state}" "${image}" "$@" || status=$?
 

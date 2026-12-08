@@ -703,6 +703,25 @@ EOF
     [[ "${output}" != *"Stage 1: Lint"* ]]
 }
 
+@test "no trap embeds an expanded path in its code" {
+    # trap "rm -rf '${dir}'" pastes the path into shell code when the
+    # trap is set; a quote in the path would run as code when it fires.
+    # Traps call a function, or single-quote their body, instead.
+    run grep -nE 'trap[[:space:]]+"' "${LIB_DIR}/build.sh" \
+        "${LIB_DIR}/build.entry" "${LIB_DIR}/toolchain.sh"
+    [[ "${status}" -eq 1 ]] || { echo "${output}"; return 1; }
+}
+
+@test "a toolchain build removes its state directory when it ends" {
+    unset BUILD_TOOLCHAIN
+    local before after
+    before=$(find /tmp -maxdepth 1 -name 'citrus-build-*' | sort)
+    run build --dry-run --version 1.2.3
+    [[ "${status}" -eq 0 ]]
+    after=$(find /tmp -maxdepth 1 -name 'citrus-build-*' | sort)
+    [[ "${before}" == "${after}" ]]
+}
+
 @test "a GitHub token reaches the container by name, never by value" {
     unset BUILD_TOOLCHAIN
     GH_TOKEN=token-for-this-test run build --version 1.2.3 --no-lint --no-test
