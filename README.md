@@ -8,7 +8,7 @@ Reusable GitHub Actions workflows for [1121citrus](https://github.com/1121citrus
 | -------- | ------- | ---------- |
 | `lint.yml` | Hadolint, ShellCheck, markdownlint-cli | `node-syntax-check-file` (optional) |
 | `build.yml` | Build image, upload `docker-image` artifact | `image` (required), `inject-metadata` |
-| `scan.yml` | Trivy, Docker Scout, and Grype CRITICAL/HIGH scans of the `:latest` artifact | `image` (required), `trivyignore` |
+| `scan.yml` | Trivy, Docker Scout, and Grype CRITICAL/HIGH scans of the `:latest` artifact, and the open Dependabot pull request check | `image` (required), `trivyignore` |
 | `push.yml` | Multi-platform push to Docker Hub | `image` (required), `staging-use-timestamp` |
 
 ## Usage
@@ -74,6 +74,10 @@ Runs Trivy, Docker Scout, and Grype. All three gate: the job fails if
 any reports an unreviewed HIGH/CRITICAL finding, and each still runs
 even if another failed (deferred exit), so a run reports every
 scanner's findings together.
+
+The job also fails while the repository has an open Dependabot pull
+request: apply the update on the development branch, or close the pull
+request when it is superseded or declined.
 
 Docker Scout needs a Docker Hub login. Pass the `DOCKERHUB_USERNAME` and
 `DOCKERHUB_TOKEN` secrets (`secrets: inherit`); without them, Scout is

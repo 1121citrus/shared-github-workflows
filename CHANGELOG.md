@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `scan.yml`: the scan job fails while the repository has an open
+  Dependabot pull request, reported with the scanners by the final
+  gate step. An open one is an update that was neither applied nor
+  declined, so the image may be missing a fix: apply it on the
+  development branch, or close the pull request when it is superseded
+  or declined. The step queries with the job's `GITHUB_TOKEN`; a
+  failed query fails the gate. Effect on callers: a repository with an
+  open Dependabot pull request fails its next CI run.
+
 ### Fixed
 
 - `scan.yml`: the Docker Scout scan never ran in CI. The install step

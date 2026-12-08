@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# Guard the scan job: the Scout and Grype steps, their
+# Guard the scan job: the Scout, Grype, and Dependabot steps, their
 # deferred-exit wiring, and the Scout ignore-list filter.
 
 bats_require_minimum_version 1.5.0
@@ -238,4 +238,60 @@ _extract_install_script() {
 @test "pipeline passes the Docker Hub secrets to the scan job" {
     local pipeline="${BATS_TEST_DIRNAME}/../.github/workflows/pipeline.yml"
     sed -n '/^  scan:$/,/^  # ──/p' "${pipeline}" | grep -qx '    secrets: inherit'
+}
+
+_extract_dependabot_script() {
+    _extract_step_script '^      - name: Open Dependabot pull requests$' "${1}"
+}
+
+# A fake `gh pr list` printing $1 and exiting $2.
+_stub_gh() {
+    printf '#!/usr/bin/env bash\nprintf "%%s" "%s"\nexit %s\n' "$1" "$2" \
+        > "${BATS_TEST_TMPDIR}/gh"
+    chmod +x "${BATS_TEST_TMPDIR}/gh"
+}
+
+@test "Dependabot check fails, naming each pull request, while one is open" {
+    local script="${BATS_TEST_TMPDIR}/dependabot.sh"
+    _extract_dependabot_script "${script}"
+    _stub_gh '#18 Bump a from 1 to 2 https://example.invalid/18' 0
+
+    REPOSITORY=owner/repo PATH="${BATS_TEST_TMPDIR}:${PATH}" \
+        _run_step "${script}"
+    [[ "${status}" -eq 1 ]]
+    [[ "${output}" == *'Open Dependabot pull requests'*'#18 Bump a from 1 to 2'* ]]
+}
+
+@test "Dependabot check passes when none is open" {
+    local script="${BATS_TEST_TMPDIR}/dependabot.sh"
+    _extract_dependabot_script "${script}"
+    _stub_gh '' 0
+
+    REPOSITORY=owner/repo PATH="${BATS_TEST_TMPDIR}:${PATH}" \
+        _run_step "${script}"
+    [[ "${status}" -eq 0 ]]
+    [[ "${output}" == *'No open Dependabot pull requests'* ]]
+}
+
+@test "Dependabot check fails when the query fails" {
+    local script="${BATS_TEST_TMPDIR}/dependabot.sh"
+    _extract_dependabot_script "${script}"
+    _stub_gh 'HTTP 403: Resource not accessible by integration' 1
+
+    REPOSITORY=owner/repo PATH="${BATS_TEST_TMPDIR}:${PATH}" \
+        _run_step "${script}"
+    [[ "${status}" -ne 0 ]]
+}
+
+@test "Dependabot check continues on error and the gate checks its outcome" {
+    local line gate_line
+    line=$(grep -n '^      - name: Open Dependabot pull requests$' "${WORKFLOW}" \
+        | cut -d: -f1)
+    gate_line=$(grep -n '^      - name: Fail if any scanner' "${WORKFLOW}" \
+        | cut -d: -f1)
+    [[ "${line}" -lt "${gate_line}" ]]
+    sed -n "${line},${gate_line}p" "${WORKFLOW}" \
+        | grep -q 'continue-on-error: true'
+    sed -n "${gate_line},\$p" "${WORKFLOW}" \
+        | grep -qF "steps.dependabot.outcome == 'failure'"
 }

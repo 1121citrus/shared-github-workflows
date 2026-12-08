@@ -8,8 +8,9 @@ name: Scan
 # HIGH/CRITICAL finding; a failing scanner does not skip the others, and
 # the job fails at the end if any found one (deferred exit, same rule
 # the local `build` script uses — see each caller repo's SECURITY.md).
-# Docker Scout needs the DOCKERHUB_USERNAME and DOCKERHUB_TOKEN secrets,
-# and is skipped with a warning without them.
+# The job also fails while the repository has an open Dependabot pull
+# request. Docker Scout needs the DOCKERHUB_USERNAME and DOCKERHUB_TOKEN
+# secrets, and is skipped with a warning without them.
 #
 # This matches the generated local `build` script's Stage 4b, fixed
 # alongside this workflow: that stage previously never passed
@@ -278,13 +279,42 @@ jobs:
                   "${grype_cfg[@]}" --fail-on high \
                   "${{ inputs.image }}:latest"
 
-      - name: Fail if any scanner found an unreviewed finding
+      # Fails while the repository has an open Dependabot pull request:
+      # an update Dependabot proposed is neither applied nor declined, so
+      # the image may be missing a fix. Apply the update on the
+      # development branch, or close the pull request when it is
+      # superseded or declined. A failed query fails the step too.
+      # continue-on-error so the final step reports it with the scans.
+      - name: Open Dependabot pull requests
+        id: dependabot
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          prs=$(gh pr list --repo "${REPOSITORY}" --state open \
+              --author app/dependabot --limit 100 \
+              --json number,title,url \
+              --template '{{range .}}#{{.number}} {{.title}} {{.url}}{{"\n"}}{{end}}')
+
+          if [[ -n "${prs}" ]]; then
+              echo "Open Dependabot pull requests; apply or close each:" >&2
+              printf '%s\n' "${prs}" >&2
+              exit 1
+          fi
+          echo "No open Dependabot pull requests"
+
+      - name: Fail if any scanner or the Dependabot check failed
         if: |
           steps.trivy.outcome == 'failure' ||
           steps.scout.outcome == 'failure' ||
-          steps.grype.outcome == 'failure'
+          steps.grype.outcome == 'failure' ||
+          steps.dependabot.outcome == 'failure'
         run: |
           echo "Trivy outcome: ${{ steps.trivy.outcome }}" >&2
           echo "Scout outcome: ${{ steps.scout.outcome }}" >&2
           echo "Grype outcome: ${{ steps.grype.outcome }}" >&2
+          echo "Dependabot outcome: ${{ steps.dependabot.outcome }}" >&2
           exit 1
