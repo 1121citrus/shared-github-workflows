@@ -14,7 +14,8 @@ setup() {
     DOCKER_LOG="${BATS_TEST_TMPDIR}/docker.log"
     export DOCKER_LOG
     mkdir -p "${REPO}/lib/citrus-build" "${REPO}/src" "${STUB_DIR}"
-    cp "${LIB_DIR}/build.sh" "${REPO}/lib/citrus-build/build.sh"
+    cp "${LIB_DIR}/build.sh" "${LIB_DIR}/toolchain.sh" \
+        "${LIB_DIR}/toolchain.Dockerfile" "${REPO}/lib/citrus-build/"
     cp "${LIB_DIR}/build.entry" "${REPO}/build"
     chmod +x "${REPO}/build"
     printf 'FROM scratch\n' > "${REPO}/Dockerfile"
@@ -22,7 +23,9 @@ setup() {
     : > "${DOCKER_LOG}"
 
     # The stub fails a call whose arguments match STUB_FAIL (an ERE), and
-    # answers the queries the library makes.
+    # answers the queries the library makes. A run of the toolchain image
+    # runs its command here, with the --env and --workdir it was given,
+    # the way the container would.
     cat > "${STUB_DIR}/docker" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "${DOCKER_LOG}"
@@ -30,10 +33,27 @@ printf '|%s' "$@" >> "${DOCKER_LOG}.argv"; printf '|\n' >> "${DOCKER_LOG}.argv"
 if [[ -n "${STUB_FAIL:-}" && "$*" =~ ${STUB_FAIL} ]]; then
     exit 1
 fi
-case "$1" in
-    info) echo "linux/amd64" ;;
-    version) echo "1.24" ;;
-    scout)
+if [[ "$1" == run && "$*" == *" localhost/citrus-build/toolchain:"* ]]; then
+    shift
+    envs=(CITRUS_BUILD_IN_TOOLCHAIN=1) wd=.
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --env)
+                if [[ "$2" == *=* ]]; then envs+=("$2"); else envs+=("$2=${!2}"); fi
+                shift 2 ;;
+            --workdir) wd="$2"; shift 2 ;;
+            --volume) shift 2 ;;
+            localhost/citrus-build/toolchain:*) shift; break ;;
+            *) shift ;;
+        esac
+    done
+    cd "${wd}" && exec env "${envs[@]}" "$@"
+fi
+case "$1 ${2:-}" in
+    "info "*) echo "linux/amd64" ;;
+    "version "*) echo "1.24" ;;
+    "scout version") exit "${STUB_SCOUT_PLUGIN_STATUS:-0}" ;;
+    "scout "*)
         printf '%s\n' "${STUB_SCOUT_OUT:-}"
         exit "${STUB_SCOUT_STATUS:-0}"
         ;;
@@ -45,6 +65,8 @@ EOF
 
     write_conf
     unset BUILD_VERSION BUILD_SCAN BUILD_SMOKE BUILD_EXTRA_ARGS
+    # Most tests exercise the library itself; the toolchain tests unset it.
+    export BUILD_TOOLCHAIN=host
 }
 
 # Write build.conf: a minimal valid configuration plus any extra lines.
@@ -423,4 +445,169 @@ write_all_hooks() {
     [[ "${status}" -eq 3 ]]
     [[ "${output}" == *"without reporting a HIGH/CRITICAL finding"* ]]
     [[ "${output}" == *"FAILED: 1121citrus/demo:1.2.3"* ]]
+}
+
+# ---------------------------------------------------------------------------
+# The toolchain image (BUILD_TOOLCHAIN=container, the default)
+# ---------------------------------------------------------------------------
+
+@test "by default the stages run in the toolchain image, built once" {
+    unset BUILD_TOOLCHAIN
+    STUB_FAIL='^image inspect' run build --dry-run --version 1.2.3
+    [[ "${status}" -eq 0 ]]
+    local image
+    image=$(sed -n 's/^build --quiet --tag \(localhost[^ ]*\) -$/\1/p' "${DOCKER_LOG}")
+    [[ "${image}" =~ ^localhost/citrus-build/toolchain:[0-9a-f]{12}$ ]]
+    grep -qF "|run|--rm|--init|--volume|/var/run/docker.sock:/var/run/docker.sock|--volume|/tmp:/tmp|--volume|${REPO}:${REPO}|--workdir|${REPO}|--env|CITRUS_BUILD_PHASE=container|" \
+        "${DOCKER_LOG}.argv"
+    grep -qF "|${image}|bash|./build|--dry-run|--version|1.2.3|" "${DOCKER_LOG}.argv"
+
+    # An image that is already present is not built again.
+    : > "${DOCKER_LOG}"
+    run build --dry-run --version 1.2.3
+    [[ "${status}" -eq 0 ]]
+    run ! grep -q '^build ' "${DOCKER_LOG}"
+}
+
+@test "the toolchain image tag follows the Dockerfile's content" {
+    unset BUILD_TOOLCHAIN
+    run build --dry-run --version 1.2.3
+    local before after
+    before=$(grep -o 'localhost/citrus-build/toolchain:[0-9a-f]*' "${DOCKER_LOG}" | head -n 1)
+    printf '# changed\n' >> "${REPO}/lib/citrus-build/toolchain.Dockerfile"
+    : > "${DOCKER_LOG}"
+    run build --dry-run --version 1.2.3
+    after=$(grep -o 'localhost/citrus-build/toolchain:[0-9a-f]*' "${DOCKER_LOG}" | head -n 1)
+    [[ -n "${before}" && -n "${after}" && "${before}" != "${after}" ]]
+}
+
+@test "Scout runs once, on the host, after the container stages" {
+    unset BUILD_TOOLCHAIN
+    run build --dry-run --version 1.2.3
+    [[ "${status}" -eq 0 ]]
+    [[ "$(grep -c 'Stage 4c: Scan (Scout)' <<< "${output}")" -eq 1 ]]
+    local grype done_line host scout
+    grype=$(grep -n 'Stage 4b: Scan (Grype)' <<< "${output}" | cut -d: -f1)
+    done_line=$(grep -n 'Container stages done: 1121citrus/demo:1.2.3' <<< "${output}" | cut -d: -f1)
+    host=$(grep -n '==> Docker Scout, on the host' <<< "${output}" | cut -d: -f1)
+    scout=$(grep -n 'Stage 4c: Scan (Scout) 1121citrus/demo:1.2.3' <<< "${output}" | cut -d: -f1)
+    [[ "${grype}" -lt "${done_line}" && "${done_line}" -lt "${host}" && "${host}" -lt "${scout}" ]]
+    [[ "${output}" == *"Scout:     on the host, after the container stages"* ]]
+    [[ "$(tail -n 1 <<< "${output}")" == "Done: 1121citrus/demo:1.2.3" ]]
+}
+
+@test "the host scans the version the container built" {
+    unset BUILD_TOOLCHAIN
+    run build --dry-run
+    [[ "${status}" -eq 0 ]]
+    local version
+    version=$(sed -n 's/^Image: *1121citrus\/demo:\(dev-[^ ]*\)$/\1/p' <<< "${output}" | head -n 1)
+    [[ -n "${version}" ]]
+    [[ "${output}" == *"Stage 4c: Scan (Scout) 1121citrus/demo:${version}"* ]]
+}
+
+@test "without the Scout plugin on the host, Scout is reported as skipped" {
+    unset BUILD_TOOLCHAIN
+    export STUB_SCOUT_PLUGIN_STATUS=1
+    run build --version 1.2.3 --no-lint --no-test
+    [[ "${status}" -eq 0 ]]
+    [[ "${output}" == *"Docker Scout: skipped; the Docker Scout CLI plugin is not installed"* ]]
+    [[ "${output}" != *"Stage 4c"* ]]
+    [[ "$(tail -n 1 <<< "${output}")" == "Done: 1121citrus/demo:1.2.3" ]]
+    # A container failure keeps its own result line and status.
+    STUB_FAIL='aquasec/trivy.*--exit-code 1' \
+        run build --version 1.2.3 --no-lint --no-test
+    [[ "${status}" -eq 1 ]]
+    [[ "${output}" == *"FAILED: 1121citrus/demo:1.2.3"* ]]
+    [[ "${output}" != *"Done: 1121citrus/demo:1.2.3"* ]]
+}
+
+@test "a Scout finding on the host fails the build" {
+    unset BUILD_TOOLCHAIN
+    export STUB_SCOUT_STATUS=2
+    export STUB_SCOUT_OUT=$'  ✗ HIGH CVE-2026-0001'
+    run build --version 1.2.3 --no-lint --no-test
+    [[ "${status}" -eq 2 ]]
+    [[ "${output}" == *"not in .scoutignore: CVE-2026-0001"* ]]
+    [[ "$(tail -n 1 <<< "${output}")" == *"FAILED: 1121citrus/demo:1.2.3"* ]]
+}
+
+@test "a container gate failure still runs Scout, and its status wins" {
+    unset BUILD_TOOLCHAIN
+    export STUB_SCOUT_STATUS=2
+    export STUB_SCOUT_OUT=$'  ✗ HIGH CVE-2026-0001'
+    STUB_FAIL='aquasec/trivy.*--exit-code 1' \
+        run build --version 1.2.3 --no-lint --no-test
+    [[ "${status}" -eq 1 ]]
+    [[ "${output}" == *"Stage 4c: Scan (Scout)"* ]]
+    [[ "${output}" == *"not in .scoutignore: CVE-2026-0001"* ]]
+}
+
+@test "a build that stops before its image runs no Scout stage" {
+    unset BUILD_TOOLCHAIN
+    STUB_FAIL='^buildx build' run build --version 1.2.3 --no-lint
+    [[ "${status}" -ne 0 ]]
+    [[ "${output}" != *"Docker Scout"* ]]
+    [[ "${output}" != *"Stage 4c"* ]]
+}
+
+@test "--help and option errors come from the container alone" {
+    unset BUILD_TOOLCHAIN
+    run build --help
+    [[ "${status}" -eq 0 ]]
+    [[ "${output}" == *"SYNOPSIS"* ]]
+    [[ "${output}" != *"Docker Scout"* ]]
+    run build --bogus
+    [[ "${status}" -eq 1 ]]
+    [[ "${output}" == *"Unknown option: --bogus"* ]]
+    [[ "${output}" != *"Docker Scout"* ]]
+}
+
+@test "a repository that does not use Scout has no host phase" {
+    unset BUILD_TOOLCHAIN
+    write_conf 'SCAN_GATING=(trivy grype)'
+    run build --dry-run --version 1.2.3
+    [[ "${status}" -eq 0 ]]
+    [[ "${output}" != *"Docker Scout"* ]]
+    [[ "$(tail -n 1 <<< "${output}")" == "Done: 1121citrus/demo:1.2.3" ]]
+}
+
+@test "BUILD_* settings reach the container" {
+    unset BUILD_TOOLCHAIN
+    BUILD_LINT=false run build --dry-run --version 1.2.3
+    [[ "${status}" -eq 0 ]]
+    grep -qF '|--env|BUILD_LINT|' "${DOCKER_LOG}.argv"
+    [[ "${output}" == *"Stage 2: Build"* ]]
+    [[ "${output}" != *"Stage 1: Lint"* ]]
+}
+
+@test "BUILD_TOOLCHAIN accepts only container or host" {
+    BUILD_TOOLCHAIN=docker run build --dry-run
+    [[ "${status}" -eq 2 ]]
+    [[ "${output}" == *"BUILD_TOOLCHAIN must be container or host"* ]]
+}
+
+@test "the host side avoids Bash 4 syntax, so macOS /bin/bash can run it" {
+    # toolchain.sh and the entry point up to the library run under Bash
+    # 3.2: no case conversion, associative arrays, mapfile, or readarray.
+    local host_code
+    host_code=$({
+        sed '/^source "\${_cb_repo}\/lib\/citrus-build\/build.sh"/q' \
+            "${LIB_DIR}/build.entry"
+        cat "${LIB_DIR}/toolchain.sh"
+    } | grep -vE '^ *#')
+    [[ "${host_code}" == *cb_toolchain_main* ]]
+    run ! grep -nE '\$\{[^}]*(\^\^|,,)|declare -A|local -A|mapfile|readarray' \
+        <<< "${host_code}"
+}
+
+@test "the toolchain image pins its base by digest and every package" {
+    local file="${LIB_DIR}/toolchain.Dockerfile"
+    grep -qE '^FROM alpine:[0-9.]+@sha256:[0-9a-f]{64}$' "${file}"
+    local packages unpinned
+    packages=$(sed -n '/^RUN apk add/,/&&/p' "${file}" \
+        | grep -oE '^ +[a-z][a-z0-9-]*[^ \\]*' | tr -d ' ')
+    [[ -n "${packages}" ]]
+    unpinned=$(grep -vE '^[a-z0-9-]+=[0-9][^ ]*$' <<< "${packages}" || true)
+    [[ -z "${unpinned}" ]] || { echo "unpinned: ${unpinned}"; return 1; }
 }

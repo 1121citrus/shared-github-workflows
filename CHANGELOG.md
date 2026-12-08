@@ -37,8 +37,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unavailable Scout image, and any other failure without findings fails
   the gate. The Scout advisement (Stage 5b) reports a missing plugin as
   a skip too, instead of printing Docker's error.
+- `lib/citrus-build`: the toolchain image. By default `./build` builds
+  `localhost/citrus-build/toolchain:<hash>` locally from
+  `toolchain.Dockerfile` (Alpine 3.25 by digest, every package pinned)
+  and runs the stages in it through the host's Docker daemon, so a build
+  no longer depends on the host's Bash, coreutils, or grep. Any Bash from
+  3.2 starts it. Docker Scout, which needs the host's CLI plugin and
+  login, runs on the host after the container stages, and is reported
+  as skipped when the plugin, or a Bash 4.4 for the library, is missing.
+  `BUILD_TOOLCHAIN=host` runs every stage on the host as before.
 - `test/citrus-build.bats`: unit tests for the library with a stub
-  `docker`, run by `workflow-tests.yml`.
+  `docker`, run by `workflow-tests.yml`, which also lints the library
+  with ShellCheck and hadolint at the library's pinned versions.
 
 ### Changed
 

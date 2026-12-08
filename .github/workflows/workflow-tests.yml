@@ -35,3 +35,18 @@ jobs:
             -v "$PWD:/repo:ro" \
             -w /repo \
             bats/bats:1.13.0 test/citrus-build.bats
+
+      # Pinned to the versions the library itself runs (build.sh pins).
+      - name: Lint the citrus build library
+        run: |
+          docker run --rm \
+            -v "$PWD:/mnt:ro" \
+            -w /mnt \
+            koalaman/shellcheck:v0.11.0 -x \
+            lib/citrus-build/build.sh \
+            lib/citrus-build/build.entry \
+            lib/citrus-build/toolchain.sh \
+            test/citrus-build.bats \
+            dev/bin/citrus-build-version
+          docker run --rm -i hadolint/hadolint:v2.15.0 \
+            < lib/citrus-build/toolchain.Dockerfile

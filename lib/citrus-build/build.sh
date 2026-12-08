@@ -808,6 +808,8 @@ cb_banner() {
     fi
 
     echo "Image:     ${full_image}:${VERSION}" >&2
+    [[ "${_cb_scout_on_host}" == "true" ]] \
+        && echo "Scout:     on the host, after the container stages" >&2
     echo "Trivy DB:  volume:${TRIVY_CACHE_VOLUME}" >&2
     echo "Grype DB:  volume:${GRYPE_CACHE_VOLUME}" >&2
     if [[ -n "${SCAN_CACHE_WARN_DAYS}" ]] \
@@ -1467,7 +1469,61 @@ cb_finish() {
         exit "${_gate_exit}"
     fi
     echo "" >&2
+    if [[ "${_cb_scout_on_host:-false}" == "true" ]]; then
+        echo "Container stages done: ${full_image}:${VERSION}; Docker Scout" \
+             "runs on the host next" >&2
+        return 0
+    fi
     echo "Done: ${full_image}:${VERSION}" >&2
+}
+
+# ---------------------------------------------------------------------------
+# Phases. By default ./build runs the library in the toolchain container
+# (CITRUS_BUILD_PHASE=container) for every stage except Docker Scout,
+# whose CLI plugin and login live on the host. The entry point then runs
+# the Scout stages on the host (CITRUS_BUILD_PHASE=scout). Unset, the
+# phase is "all": every stage, in one process, as BUILD_TOOLCHAIN=host
+# runs it.
+# ---------------------------------------------------------------------------
+# In the container phase, hand the Scout stages to the host: note
+# whether they apply to this build, then switch them off here.
+# Args:
+#   None
+# Returns:
+#   0; sets _cb_scout_on_host and may clear SCAN_SCOUT and ADVISE_SCOUT
+_cb_defer_scout() {
+    _cb_scout_on_host=false
+    [[ "${CITRUS_BUILD_PHASE:-all}" == "container" ]] || return 0
+    if [[ "${SCAN_SCOUT}" == "true" || "${ADVISE_SCOUT:-false}" == "true" ]]; then
+        _cb_scout_on_host=true
+    fi
+    SCAN_SCOUT=false
+    ADVISE_SCOUT=false
+}
+
+# After Stage 2 in the container phase, tell the host that the image
+# exists and which version to scan. Without this file the host runs no
+# Scout stage, so a build that stopped before its image never scans one.
+# Args:
+#   None
+# Returns:
+#   0; writes ${CITRUS_BUILD_STATE}/built when Scout runs on the host
+_cb_record_built() {
+    [[ "${_cb_scout_on_host}" == "true" ]] || return 0
+    printf 'IMAGE=%s\nVERSION=%s\n' "${full_image}" "${VERSION}" \
+        > "${CITRUS_BUILD_STATE:?}/built"
+}
+
+# The host's Scout phase: Stage 4c and Stage 5b, with the options of the
+# whole build, then the result line.
+# Args:
+#   None
+# Returns:
+#   0; exits with the gating status when Scout fails the gate
+_cb_scout_phase() {
+    cb_stage_scan_scout
+    cb_stage_advise_scout
+    cb_finish
 }
 
 # ---------------------------------------------------------------------------
@@ -1545,6 +1601,11 @@ citrus_build_main() {
     _cb_runtime_defaults
     _cb_parse_args "$@"
     _cb_post_parse
+    if [[ "${CITRUS_BUILD_PHASE:-all}" == "scout" ]]; then
+        _cb_scout_phase
+        return 0
+    fi
+    _cb_defer_scout
     cb_banner
 
     _cb_hook_when "${LINT}" pre_lint
@@ -1552,6 +1613,7 @@ citrus_build_main() {
     _cb_hook_when "${LINT}" lint_extra
     _cb_hook_when true pre_build
     cb_stage_build
+    _cb_record_built
     _cb_hook_when true post_build
     cb_stage_test
     _cb_hook_when "${TEST}" test_extra

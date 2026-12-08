@@ -17,8 +17,9 @@ manual step.
 
 ## Run a build
 
-You need Docker (with the buildx plugin) and Bash 4.4 or later. Nothing
-else is installed on the host: every tool runs from a pinned image.
+You need Docker and Bash, any version from 3.2 (the macOS default) on.
+Nothing else is installed on the host: the build runs in a toolchain
+image, and every tool runs from its own pinned image.
 
 ```bash
 ./build                  # lint, build, test, gating scans
@@ -32,6 +33,30 @@ A gating scan that finds a HIGH or CRITICAL vulnerability fails the
 build, but only after the remaining scans and advisory stages have run,
 so one report never hides another.
 
+`./build` does not publish the image. Publishing is a separate, manual
+step of a release.
+
+### Where the build runs
+
+- **In the toolchain image (the default).** `./build` builds
+  `localhost/citrus-build/toolchain:<hash>` from `toolchain.Dockerfile`
+  the first time it is needed, then runs every stage in it. The image
+  holds Bash, the Docker client, Git, and GNU tools at pinned versions,
+  so the host's versions do not matter. The container uses the host's
+  Docker daemon, so tool images and the scanner caches are shared with
+  the host. The repository and `/tmp` are mounted at their own paths.
+- **Docker Scout runs on the host, after the container.** Scout needs
+  its CLI plugin and your Docker login, which live on the host. When the
+  plugin is not installed, or no Bash 4.4 or later is on `PATH`, Scout
+  is reported as skipped and the build goes on. A repository whose
+  `build.conf` does not use Scout has no host step.
+- **On the host: `BUILD_TOOLCHAIN=host ./build`.** Every stage runs in
+  the calling shell, which needs Bash 4.4 or later. Use it to debug the
+  library or where containers cannot reach the Docker socket.
+
+On a Linux host, files that the container writes into the repository
+(test reports, for example) are owned by root.
+
 Scanner databases are cached in Docker volumes named
 `<image>-trivy-cache` and `<image>-grype-cache`. Use
 `./build --cache reset=all` to download fresh databases before a
@@ -39,8 +64,9 @@ release scan.
 
 ## Files in a repository
 
-- `build`: the entry point, a copy of `build.entry`. It sources the
-  library and runs it. Owned by the library.
+- `build`: the entry point, a copy of `build.entry`. It starts the
+  toolchain container (through `toolchain.sh`), or sources the library
+  and runs it. Owned by the library.
 - `lib/citrus-build/`: this directory, copied unchanged. Owned by the
   library.
 - `build.conf`: the repository's settings. Owned by the repository.
@@ -150,7 +176,9 @@ overrides the environment: `BUILD_VERSION`, `BUILD_REGISTRY`,
 `BUILD_SCAN_SCOUT`, `BUILD_RUN_STAGING`, `BUILD_CACHE_WARN_DAYS`,
 `BUILD_REPORT_JSON`, `BUILD_TEST_SUMMARY_JSON`,
 `BUILD_STAGING_SUMMARY_JSON`, and `BUILD_EXTRA_ARGS` (extra words for
-`docker buildx build`).
+`docker buildx build`). Every `BUILD_*` variable is passed into the
+toolchain container. `BUILD_TOOLCHAIN` (`container` or `host`) chooses
+where the build runs; see [Where the build runs](#where-the-build-runs).
 
 ## Stages
 
@@ -181,6 +209,12 @@ once when it is switched off.
 Stage 4c filters Scout's findings through `.scoutignore`. When the
 Docker Scout plugin is not installed, Stages 4c and 5b report a skip
 and the build goes on; any other Scout failure fails the gate.
+
+In the toolchain image, Stages 4c and 5b move out of this order: the
+container runs every other stage, and the host then runs these two and
+the result line. The container's `cb_finish` ends with "Container stages
+done" instead of "Done". The build's exit status is the container's
+when that failed, and Scout's otherwise.
 
 Stages, smoke commands, hooks, and replacement functions can read
 `script_dir` (the repository), `full_image` (`REGISTRY/IMAGE_NAME`),
@@ -216,7 +250,8 @@ switched off.
 - `hook_scan_extra` can fail the gate with `cb_gate_fail [STATUS]`: the
   build continues through the advisory stages, then fails with STATUS
   (default 1). The image archive is
-  still at `${_scan_tar}` during this hook.
+  still at `${_scan_tar}` during this hook. In the toolchain image this
+  hook runs in the container, before the host's Scout stages.
 - A `hook_` function whose name is not in the table stops the build, so
   a misspelled hook cannot silently never run.
 
@@ -254,4 +289,12 @@ from the chosen release and `lib/citrus-build/build.entry` to `build`.
   `docker run --rm -v "$PWD:/repo:ro" -w /repo bats/bats:1.13.0 test/citrus-build.bats`.
 - After changing a file here, refresh `VERSION` with
   `dev/bin/citrus-build-version`; a test fails while it is stale.
-- Keep `build.sh` ShellCheck clean.
+- Keep `build.sh` and `toolchain.sh` ShellCheck clean, and
+  `toolchain.Dockerfile` hadolint clean.
+- `toolchain.sh` and the entry point, up to the line that sources
+  `build.sh`, run on the host under any Bash from 3.2 on; a test rejects
+  Bash 4 syntax there.
+- When Alpine drops a version pinned in `toolchain.Dockerfile`, the
+  toolchain build fails and names the package; update the pin. A
+  changed Dockerfile is a new image tag, so every repository rebuilds it
+  once.
