@@ -26,6 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `hook_report_extra`; each runs at a fixed point and is skipped with its
   stage. `cb_gate_fail` lets a scan hook fail the gate. A misspelled
   `hook_` function stops the build.
+- `lib/citrus-build`: Stage 4c no longer passes when Scout itself fails.
+  The generated `build` scripts treated any Scout failure that listed no
+  finding IDs as "every finding reviewed", so a missing `docker scout`
+  plugin (`'scout' is not a docker command`) or an authentication error
+  passed the gate. A missing plugin is now reported as a skip, like an
+  unavailable Scout image, and any other failure without findings fails
+  the gate.
 - `test/citrus-build.bats`: unit tests for the library with a stub
   `docker`, run by `workflow-tests.yml`.
 

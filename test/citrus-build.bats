@@ -2,6 +2,7 @@
 # Unit tests for lib/citrus-build: each test builds a throwaway repository
 # that vendors the library, and replaces docker with a stub that records
 # every call and answers from environment variables.
+# shellcheck disable=SC2030,SC2031
 
 bats_require_minimum_version 1.5.0
 
@@ -391,4 +392,22 @@ write_all_hooks() {
     [[ "${status}" -eq 0 ]]
     [[ "${output}" == *"[DRY RUN] docker run --rm node:22.12.0-alpine node --check /src/x.js"* ]]
     run ! grep -q node "${DOCKER_LOG}"
+}
+
+@test "a missing Scout plugin is reported as a skip, not as reviewed findings" {
+    export STUB_SCOUT_STATUS=1
+    export STUB_SCOUT_OUT="docker: 'scout' is not a docker command."
+    run build --version 1.2.3 --no-lint --no-test
+    [[ "${status}" -eq 0 ]]
+    [[ "${output}" == *"Scout scan skipped"* ]]
+    [[ "${output}" != *"reviewed and accepted"* ]]
+}
+
+@test "a Scout failure that names no finding fails the gate" {
+    export STUB_SCOUT_STATUS=3
+    export STUB_SCOUT_OUT="ERROR: authentication required"
+    run build --version 1.2.3 --no-lint --no-test
+    [[ "${status}" -eq 3 ]]
+    [[ "${output}" == *"without reporting a HIGH/CRITICAL finding"* ]]
+    [[ "${output}" == *"FAILED: 1121citrus/demo:1.2.3"* ]]
 }

@@ -1318,12 +1318,25 @@ cb_stage_scan_scout() {
     status=$?
     set -e
     if [[ ${status} -ne 0 ]] \
-        && grep -qiE 'not found|cannot pull|failed to resolve' <<< "${out}"; then
-        echo "    Scout scan skipped: docker/scout-cli image unavailable." >&2
+        && grep -qiE 'not found|cannot pull|failed to resolve|is not a docker command' \
+            <<< "${out}"; then
+        echo "    Scout scan skipped: the Docker Scout CLI plugin or its image" \
+             "is unavailable." >&2
         return 0
     fi
     echo "${out}" >&2
     [[ ${status} -ne 0 ]] || return 0
+
+    # A failure that names no HIGH/CRITICAL finding is Scout itself
+    # failing; there is nothing to check against .scoutignore, so the
+    # gate fails rather than reporting every finding as reviewed.
+    if ! grep -qE '✗ (HIGH|CRITICAL)' <<< "${out}"; then
+        echo "    Scout failed (status ${status}) without reporting a" \
+             "HIGH/CRITICAL finding; failing the gate" >&2
+        _gate_failed=1
+        _gate_exit="${status}"
+        return 0
+    fi
 
     unreviewed=$(_cb_scout_unreviewed "${out}")
     if [[ -n "${unreviewed}" ]]; then
