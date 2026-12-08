@@ -1,0 +1,20 @@
+[
+  {
+    "html_url": "https://github.com/owner/demo/pull/18",
+    "number": 18,
+    "title": "Build(deps): Bump a from 1 to 2",
+    "user": {"login": "dependabot[bot]"}
+  },
+  {
+    "html_url": "https://github.com/owner/demo/pull/17",
+    "number": 17,
+    "title": "Fix a typo",
+    "user": {"login": "someone"}
+  },
+  {
+    "html_url": "https://github.com/owner/demo/pull/16",
+    "number": 16,
+    "title": "Build(deps): Bump b from 6 to 7",
+    "user": {"login": "dependabot[bot]"}
+  }
+]

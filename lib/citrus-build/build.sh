@@ -34,6 +34,8 @@ _cb_default_pins() {
     : "${BATS_TAG:=1.13.0}"
     : "${BATS_KCOV_IMAGE:=1121citrus/bats-kcov}"
     : "${BATS_KCOV_TAG:=1.0.6}"
+    : "${CURL_IMAGE:=curlimages/curl}"
+    : "${CURL_TAG:=8.23.0}"
     : "${DIVE_DOCKER_CLIENT_API:=1.47}"
     : "${DIVE_IMAGE:=wagoodman/dive}"
     : "${DIVE_TAG:=v0.13.1}"
@@ -41,6 +43,8 @@ _cb_default_pins() {
     : "${GRYPE_TAG:=v0.112.0}"
     : "${HADOLINT_IMAGE:=hadolint/hadolint}"
     : "${HADOLINT_TAG:=v2.15.0}"
+    : "${JQ_IMAGE:=ghcr.io/jqlang/jq}"
+    : "${JQ_TAG:=1.8.2}"
     : "${MARKDOWNLINT_IMAGE:=ghcr.io/igorshubovych/markdownlint-cli}"
     : "${MARKDOWNLINT_TAG:=v0.48.0}"
     : "${SCC_IMAGE:=ghcr.io/boyter/scc}"
@@ -83,6 +87,7 @@ _cb_default_settings() {
     [[ -v COVERAGE_TEST_FILES ]] || COVERAGE_TEST_FILES=()
     [[ -v SCAN_ADVISORY ]] || SCAN_ADVISORY=()
     : "${SCAN_CACHE_WARN_DAYS:=}"
+    : "${SCAN_DEPENDABOT_REPOSITORY:=}"
     [[ -v SCAN_GATING ]] || SCAN_GATING=(trivy grype scout)
     : "${SCAN_TRIVY_IGNOREFILE:=}"
 }
@@ -541,6 +546,7 @@ EOF
     cat << EOF
   3d. Staging   — optional integration harness (only with --run-staging)
   4.  Scan      — gating scans: ${SCAN_GATING[*]}
+  4d. Dependabot — fails while a Dependabot pull request is open
   5.  Advise    — advisory scans, off by default: ${advisements}
 
 OPTIONS
@@ -557,8 +563,9 @@ EOF
     [[ "${COVERAGE_STAGE}" == "3c" ]] \
         && echo "  --no-coverage       Skip the bats-coverage report."
     cat << EOF
-  --no-scan           Skip the gating scans. Also skips advisory scans
-                      unless --advise is given as well.
+  --no-scan           Skip the gating scans and the Dependabot check.
+                      Also skips advisory scans unless --advise is
+                      given as well.
   --advise [ADVISEMENTS], --advice [ADVISEMENTS]
                       Run advisory scans: a comma-separated list from
                       ${quoted}, or 'all' or 'none'.
@@ -575,6 +582,8 @@ ENVIRONMENT
   BUILD_TEST, BUILD_SCAN, BUILD_SCAN_GRYPE, BUILD_SCAN_SCOUT,
   BUILD_REPORT_JSON, BUILD_TEST_SUMMARY_JSON, BUILD_RUN_STAGING,
   BUILD_STAGING_SUMMARY_JSON, BUILD_CACHE_WARN_DAYS, BUILD_EXTRA_ARGS.
+  GH_TOKEN or GITHUB_TOKEN: a GitHub token for Stage 4d (optional for
+  a public repository).
   A matching command-line option overrides each of them.
 
 SETTINGS
@@ -1324,6 +1333,112 @@ cb_stage_scan_scout() {
     fi
 }
 
+# The jq filter for Stage 4d: one line per open Dependabot pull request.
+# shellcheck disable=SC2016  # jq string interpolation, not Bash
+_CB_DEPENDABOT_FILTER='.[] | select(.user.login == "dependabot[bot]") | "#\(.number) \(.title) \(.html_url)"'
+
+# Print the GitHub repository Stage 4d checks, as OWNER/NAME: the
+# SCAN_DEPENDABOT_REPOSITORY setting, else the last two parts of the
+# origin remote's URL (an HTTPS URL, or host:OWNER/NAME for SSH, which
+# also covers SSH host aliases).
+# Args:
+#   None
+# Returns:
+#   0 and writes OWNER/NAME; writes nothing when it cannot tell
+_cb_github_repository() {
+    local url
+    if [[ -n "${SCAN_DEPENDABOT_REPOSITORY}" ]]; then
+        printf '%s\n' "${SCAN_DEPENDABOT_REPOSITORY}"
+        return 0
+    fi
+    url=$(git -C "${script_dir}" remote get-url origin 2>/dev/null) \
+        || return 0
+    url="${url%/}"
+    url="${url%.git}"
+    url="${url//://}"
+    if [[ "${url}" =~ ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$ ]]; then
+        printf '%s\n' "${BASH_REMATCH[1]}"
+    fi
+    return 0
+}
+
+# List a repository's open Dependabot pull requests through the pinned
+# curl and jq images, as the CI scan job does with gh. A token in
+# GH_TOKEN or GITHUB_TOKEN reaches curl on its standard input, never on
+# a command line; without one, the query works for a public repository.
+# Args:
+#   $1 - OWNER/NAME
+# Returns:
+#   0 and writes one line per pull request (nothing when none is open);
+#   1 when the query fails
+cb_dependabot_open_prs() {
+    local repo="$1" token="${GH_TOKEN:-${GITHUB_TOKEN:-}}" json
+    local url="https://api.github.com/repos/${repo}/pulls?state=open&per_page=100"
+
+    json=$(
+        if [[ -n "${token}" ]]; then
+            printf 'header = "Authorization: Bearer %s"\n' "${token}"
+        fi | docker run --rm -i "${CURL_IMAGE}:${CURL_TAG}" --config - \
+            -fsS -H 'Accept: application/vnd.github+json' "${url}"
+    ) || return 1
+    docker run --rm -i "${JQ_IMAGE}:${JQ_TAG}" -r "${_CB_DEPENDABOT_FILTER}" \
+        <<< "${json}"
+}
+
+# Stage 4d: fail the gate while the repository has an open Dependabot
+# pull request, as the CI scan job does. An update that was neither
+# applied nor declined may be a missing fix: apply it, or close the pull
+# request when it is superseded or declined. A failed query fails the
+# gate too. Skipped with the scans (--no-scan).
+# Args:
+#   None
+# Returns:
+#   0; records a gating failure as the scans do
+cb_stage_dependabot() {
+    [[ "${SCAN}" == "true" ]] || return 0
+    local repo prs
+    repo=$(_cb_github_repository)
+    echo "==> Stage 4d: Open Dependabot pull requests" \
+         "(${repo:-repository unknown})" >&2
+
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        echo "[DRY RUN] docker run --rm -i ${CURL_IMAGE}:${CURL_TAG}" \
+             "https://api.github.com/repos/${repo:-OWNER/NAME}/pulls" \
+             "| docker run --rm -i ${JQ_IMAGE}:${JQ_TAG}" >&2
+        return 0
+    fi
+    if [[ -z "${repo}" ]]; then
+        echo "    Cannot tell the GitHub repository from the origin" \
+             "remote; set SCAN_DEPENDABOT_REPOSITORY in build.conf" >&2
+        _cb_gate_fail_keep
+        return 0
+    fi
+    if ! prs=$(cb_dependabot_open_prs "${repo}"); then
+        echo "    Could not list the pull requests of ${repo}; for a" \
+             "private repository, set GH_TOKEN" >&2
+        _cb_gate_fail_keep
+        return 0
+    fi
+    if [[ -n "${prs}" ]]; then
+        echo "    Open Dependabot pull requests; apply or close each:" >&2
+        echo "      ${prs//$'\n'/$'\n'      }" >&2
+        _cb_gate_fail_keep
+        return 0
+    fi
+    echo "    No open Dependabot pull requests" >&2
+}
+
+# Record a gating failure without replacing an earlier gate's exit
+# status (Scout's, for example).
+# Args:
+#   None
+# Returns:
+#   0
+_cb_gate_fail_keep() {
+    _gate_failed=1
+    [[ "${_gate_exit}" != "0" ]] || _gate_exit=1
+}
+
 # Remove the shared scan archive and clear its EXIT trap.
 # Args:
 #   None
@@ -1464,8 +1579,8 @@ cb_stage_advise_churn() {
 cb_finish() {
     if [[ "${_gate_failed}" == "1" ]]; then
         echo "" >&2
-        echo "FAILED: ${full_image}:${VERSION} — a gating scan reported findings" \
-             "(see Stage 4/4c output above)" >&2
+        echo "FAILED: ${full_image}:${VERSION} — a gating check failed" \
+             "(see the Stage 4 output above)" >&2
         exit "${_gate_exit}"
     fi
     echo "" >&2
@@ -1636,6 +1751,7 @@ citrus_build_main() {
     cb_stage_scan_grype
     _cb_record_built
     cb_stage_scan_scout
+    cb_stage_dependabot
     _cb_hook_when "${SCAN}" scan_extra
     cb_scan_cleanup
     cb_stage_advise_scout

@@ -47,6 +47,13 @@ cb_toolchain_container() {
     for name in $(env | sed -n 's/^\(BUILD_[A-Za-z0-9_]*\)=.*/\1/p'); do
         opts+=(--env "${name}")
     done
+    # A GitHub token for the Dependabot check, by name only, so its value
+    # never appears on a command line.
+    for name in GH_TOKEN GITHUB_TOKEN; do
+        if [ -n "$(printenv "${name}")" ]; then
+            opts+=(--env "${name}")
+        fi
+    done
 
     docker run "${opts[@]}" "${image}" bash ./build "$@"
 }

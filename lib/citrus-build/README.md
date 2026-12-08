@@ -33,6 +33,12 @@ A gating scan that finds a HIGH or CRITICAL vulnerability fails the
 build, but only after the remaining scans and advisory stages have run,
 so one report never hides another.
 
+The build also fails while the repository has an open Dependabot pull
+request (Stage 4d), as CI does: an update that was neither applied nor
+declined may be a missing fix. Apply it, or close the pull request when
+it is superseded or declined. The check needs network access to
+`api.github.com`; `--no-scan` skips it with the scans.
+
 `./build` does not publish the image. Publishing is a separate, manual
 step of a release.
 
@@ -153,6 +159,9 @@ contain `$(...)` are evaluated when it is sourced. Every setting except
   `scout` (only when Scout does not gate).
 - `SCAN_CACHE_WARN_DAYS` (empty, no warning): warn when a scanner
   database is older than this many days.
+- `SCAN_DEPENDABOT_REPOSITORY` (empty: from the `origin` remote): the
+  GitHub repository, as `OWNER/NAME`, that Stage 4d checks for open
+  Dependabot pull requests.
 - `SCAN_TRIVY_IGNOREFILE` (empty): a Trivy ignorefile, relative to the
   repository.
 
@@ -160,7 +169,8 @@ contain `$(...)` are evaluated when it is sourced. Every setting except
 
 Tool images are pinned by the library (`HADOLINT_IMAGE`/`HADOLINT_TAG`,
 `SHELLCHECK_*`, `MARKDOWNLINT_*`, `TRIVY_*`, `GRYPE_*`, `DIVE_*`,
-`SCC_*`, `BATS_*`, `BATS_KCOV_*`, `ALPINE_CACHE_*`, `ALPINE_RESET_*`).
+`SCC_*`, `BATS_*`, `BATS_KCOV_*`, `CURL_*`, `JQ_*`, `ALPINE_CACHE_*`,
+`ALPINE_RESET_*`).
 Set one in `build.conf` only to test a different version.
 
 A scan also reads these optional files from the repository root:
@@ -179,6 +189,11 @@ overrides the environment: `BUILD_VERSION`, `BUILD_REGISTRY`,
 `docker buildx build`). Every `BUILD_*` variable is passed into the
 toolchain container. `BUILD_TOOLCHAIN` (`container` or `host`) chooses
 where the build runs; see [Where the build runs](#where-the-build-runs).
+
+Stage 4d sends a GitHub token from `GH_TOKEN` or `GITHUB_TOKEN`, when
+one is set, on curl's standard input; it is passed into the toolchain
+container by name, so the value never appears on a command line. A
+public repository needs no token.
 
 ## Stages
 
@@ -199,6 +214,7 @@ once when it is switched off.
 | 4 | `cb_stage_scan_trivy` | Trivy, gating |
 | 4b | `cb_stage_scan_grype` | Grype, gating when listed |
 | 4c | `cb_stage_scan_scout` | Scout, gating when listed |
+| 4d | `cb_stage_dependabot` | Open Dependabot pull requests, gating |
 | 5b | `cb_stage_advise_scout` | Scout, advisory when listed |
 | 5c | `cb_stage_advise_dive` | Dive, advisory |
 | 5d | `cb_stage_coverage` | bats-kcov, advisory |

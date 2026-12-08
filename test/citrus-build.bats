@@ -33,6 +33,18 @@ printf '|%s' "$@" >> "${DOCKER_LOG}.argv"; printf '|\n' >> "${DOCKER_LOG}.argv"
 if [[ -n "${STUB_FAIL:-}" && "$*" =~ ${STUB_FAIL} ]]; then
     exit 1
 fi
+# The Dependabot check: curl keeps its standard input (a token, if any)
+# for the test to read, and jq answers with STUB_DEPENDABOT_OUT.
+if [[ "$1" == run && "$*" == *" curlimages/curl:"* ]]; then
+    cat > "${DOCKER_LOG}.curl-stdin"
+    echo '[]'
+    exit 0
+fi
+if [[ "$1" == run && "$*" == *" ghcr.io/jqlang/jq:"* ]]; then
+    cat > /dev/null
+    printf '%s' "${STUB_DEPENDABOT_OUT:-}"
+    exit 0
+fi
 if [[ "$1" == run && "$*" == *" localhost/citrus-build/toolchain:"* ]]; then
     shift
     envs=(CITRUS_BUILD_IN_TOOLCHAIN=1) wd=.
@@ -75,6 +87,7 @@ write_conf() {
         echo 'IMAGE_NAME=demo'
         echo 'LINT_SHELLCHECK_TARGETS=(src/tool)'
         echo 'SCAN_ADVISORY=(dive metrics)'
+        echo 'SCAN_DEPENDABOT_REPOSITORY=owner/demo'
         printf '%s\n' "$@"
     } > "${REPO}/build.conf"
 }
@@ -117,6 +130,7 @@ build() {
     local stage
     for stage in "Stage 1: Lint" "Stage 2: Build" "Stage 3: Test" \
         "Stage 4: Scan" "Stage 4b: Scan (Grype)" "Stage 4c: Scan (Scout)" \
+        "Stage 4d: Open Dependabot pull requests (owner/demo)" \
         "Done: 1121citrus/demo:1.2.3"; do
         [[ "${output}" == *"${stage}"* ]] || { echo "missing ${stage}"; return 1; }
     done
@@ -371,7 +385,7 @@ write_all_hooks() {
     local sequence
     sequence=$(grep -E '^(==> Stage [0-9a-z]+:|HOOK )' <<< "${output}" \
         | sed -E 's/^==> (Stage [0-9a-z]+):.*/\1/' | tr '\n' ',')
-    [[ "${sequence}" == "HOOK pre_lint,Stage 1,HOOK lint_extra,HOOK pre_build,Stage 2,HOOK post_build,Stage 3,HOOK test_extra,Stage 3b,HOOK smoke_extra,Stage 4a,Stage 4,Stage 4b,Stage 4c,HOOK scan_extra,Stage 5c,Stage 5f,HOOK report_extra," ]] \
+    [[ "${sequence}" == "HOOK pre_lint,Stage 1,HOOK lint_extra,HOOK pre_build,Stage 2,HOOK post_build,Stage 3,HOOK test_extra,Stage 3b,HOOK smoke_extra,Stage 4a,Stage 4,Stage 4b,Stage 4c,Stage 4d,HOOK scan_extra,Stage 5c,Stage 5f,HOOK report_extra," ]] \
         || { echo "sequence: ${sequence}"; return 1; }
 }
 
@@ -445,6 +459,93 @@ write_all_hooks() {
     [[ "${status}" -eq 3 ]]
     [[ "${output}" == *"without reporting a HIGH/CRITICAL finding"* ]]
     [[ "${output}" == *"FAILED: 1121citrus/demo:1.2.3"* ]]
+}
+
+@test "an open Dependabot pull request fails the build after the advisements, naming each" {
+    export STUB_DEPENDABOT_OUT=$'#18 Bump a https://example.invalid/18\n#16 Bump b https://example.invalid/16'
+    run build --version 1.2.3 --no-lint --no-test --advise dive
+    [[ "${status}" -eq 1 ]]
+    [[ "${output}" == *"Stage 4d: Open Dependabot pull requests (owner/demo)"* ]]
+    [[ "${output}" == *$'      #18 Bump a https://example.invalid/18\n      #16 Bump b'* ]]
+    [[ "${output}" == *"Stage 5c: Advise (Dive)"* ]]
+    [[ "${output}" == *"FAILED: 1121citrus/demo:1.2.3 — a gating check failed"* ]]
+    grep -qF 'https://api.github.com/repos/owner/demo/pulls?state=open&per_page=100' \
+        "${DOCKER_LOG}"
+}
+
+@test "with no Dependabot pull request open, the check passes" {
+    run build --version 1.2.3 --no-lint --no-test
+    [[ "${status}" -eq 0 ]]
+    [[ "${output}" == *"No open Dependabot pull requests"* ]]
+}
+
+@test "a failed Dependabot query fails the build" {
+    STUB_FAIL='curlimages/curl' run build --version 1.2.3 --no-lint --no-test
+    [[ "${status}" -eq 1 ]]
+    [[ "${output}" == *"Could not list the pull requests of owner/demo"* ]]
+    [[ "${output}" == *"FAILED: 1121citrus/demo:1.2.3"* ]]
+}
+
+@test "a Dependabot failure keeps an earlier gate's exit status" {
+    export STUB_SCOUT_STATUS=2 STUB_SCOUT_OUT='  ✗ HIGH CVE-2026-0001'
+    export STUB_DEPENDABOT_OUT='#18 Bump a https://example.invalid/18'
+    run build --version 1.2.3 --no-lint --no-test
+    [[ "${status}" -eq 2 ]]
+}
+
+@test "the Dependabot check takes the repository from the origin remote" {
+    write_conf 'SCAN_DEPENDABOT_REPOSITORY='
+    # A git stub (the test image has no git) that answers the one query
+    # the check makes with STUB_ORIGIN_URL.
+    cat > "${STUB_DIR}/git" <<'EOF'
+#!/usr/bin/env bash
+[[ "$*" == *"remote get-url origin" ]] || exit 128
+printf '%s\n' "${STUB_ORIGIN_URL}"
+EOF
+    chmod +x "${STUB_DIR}/git"
+    local url
+    for url in git@github.com:owner/one.git \
+        alias.github.com:owner/two.git \
+        https://github.com/owner/three.git \
+        https://github.com/owner/four/; do
+        STUB_ORIGIN_URL="${url}" run build --dry-run --version 1.2.3
+        [[ "${status}" -eq 0 ]]
+        local want="${url%/}"
+        want="${want%.git}"
+        want="owner/${want##*/}"
+        [[ "${output}" == *"Stage 4d: Open Dependabot pull requests (${want})"* ]] \
+            || { echo "${url}: wanted ${want}"; return 1; }
+    done
+}
+
+@test "without a repository, the Dependabot check fails and names the setting" {
+    write_conf 'SCAN_DEPENDABOT_REPOSITORY='
+    run build --version 1.2.3 --no-lint --no-test
+    [[ "${status}" -eq 1 ]]
+    [[ "${output}" == *"(repository unknown)"* ]]
+    [[ "${output}" == *"set SCAN_DEPENDABOT_REPOSITORY in build.conf"* ]]
+}
+
+@test "a GitHub token reaches curl on standard input, never on a command line" {
+    GH_TOKEN=token-for-this-test run build --version 1.2.3 --no-lint --no-test
+    [[ "${status}" -eq 0 ]]
+    run ! grep -qF 'token-for-this-test' "${DOCKER_LOG}"
+    grep -qxF 'header = "Authorization: Bearer token-for-this-test"' \
+        "${DOCKER_LOG}.curl-stdin"
+}
+
+@test "without a token, curl gets no Authorization header" {
+    unset GH_TOKEN GITHUB_TOKEN
+    run build --version 1.2.3 --no-lint --no-test
+    [[ "${status}" -eq 0 ]]
+    [[ ! -s "${DOCKER_LOG}.curl-stdin" ]]
+}
+
+@test "--no-scan skips the Dependabot check" {
+    export STUB_DEPENDABOT_OUT='#18 Bump a https://example.invalid/18'
+    run build --version 1.2.3 --no-lint --no-test --no-scan
+    [[ "${status}" -eq 0 ]]
+    [[ "${output}" != *"Stage 4d"* ]]
 }
 
 # ---------------------------------------------------------------------------
@@ -600,6 +701,16 @@ write_all_hooks() {
     grep -qF '|--env|BUILD_LINT|' "${DOCKER_LOG}.argv"
     [[ "${output}" == *"Stage 2: Build"* ]]
     [[ "${output}" != *"Stage 1: Lint"* ]]
+}
+
+@test "a GitHub token reaches the container by name, never by value" {
+    unset BUILD_TOOLCHAIN
+    GH_TOKEN=token-for-this-test run build --version 1.2.3 --no-lint --no-test
+    [[ "${status}" -eq 0 ]]
+    grep -qF '|--env|GH_TOKEN|' "${DOCKER_LOG}.argv"
+    run ! grep -qF 'token-for-this-test' "${DOCKER_LOG}"
+    grep -qxF 'header = "Authorization: Bearer token-for-this-test"' \
+        "${DOCKER_LOG}.curl-stdin"
 }
 
 @test "BUILD_TOOLCHAIN accepts only container or host" {

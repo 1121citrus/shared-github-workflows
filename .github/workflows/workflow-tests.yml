@@ -36,6 +36,18 @@ jobs:
             -w /repo \
             bats/bats:1.13.0 test/citrus-build.bats
 
+      # The library's unit tests stub jq; check its Dependabot filter
+      # with the jq image the library pins (JQ_TAG in build.sh).
+      - name: Check the citrus build library's Dependabot filter
+        run: |
+          filter=$(sed -n "s/^_CB_DEPENDABOT_FILTER='\(.*\)'\$/\1/p" \
+            lib/citrus-build/build.sh)
+          tag=$(sed -n 's/^    : "${JQ_TAG:=\(.*\)}"$/\1/p' \
+            lib/citrus-build/build.sh)
+          docker run --rm -i "ghcr.io/jqlang/jq:${tag}" -r "${filter}" \
+            < test/fixtures/dependabot-pulls.json \
+            | diff test/fixtures/dependabot-pulls.expected -
+
       # Pinned to the versions the library itself runs (build.sh pins).
       - name: Lint the citrus build library
         run: |

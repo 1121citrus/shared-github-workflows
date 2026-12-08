@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `lib/citrus-build`: Stage 4d fails the build while the repository has
+  an open Dependabot pull request, the same gate as `scan.yml`, so a
+  local `./build` and CI agree. It lists the open pull requests through
+  the GitHub REST API with pinned `curlimages/curl` (8.23.0) and
+  `ghcr.io/jqlang/jq` (1.8.2) images, for the repository named by the
+  new `SCAN_DEPENDABOT_REPOSITORY` setting or, by default, the `origin`
+  remote. A failed query fails the gate, and `--no-scan` skips it.
+  `GH_TOKEN` or `GITHUB_TOKEN`, when set, is sent on curl's standard
+  input and passed into the toolchain container by name; a public
+  repository needs none. A failure here no longer replaces an earlier
+  gate's exit status, and the final line now reads "a gating check
+  failed".
+- `workflow-tests.yml`: checks the library's Dependabot jq filter with
+  the pinned jq image against `test/fixtures/dependabot-pulls.json`.
+
 ## [1.5.0] - 2026-12-08
 
 ### Added
