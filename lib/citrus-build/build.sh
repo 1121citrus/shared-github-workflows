@@ -247,12 +247,16 @@ _timed() {
     local _pid=$!
     # The watchdog kills its own sleep when it is stopped, so no sleep
     # outlives the command (a stray one also holds the caller's output
-    # open, which stalls anything waiting for that output to end).
+    # open, which stalls anything waiting for that output to end). The
+    # trap kills the subshell's jobs rather than a saved PID: Bash runs
+    # a trap only between commands, and a TERM that lands after the
+    # sleep starts but before its PID is saved would find no PID. The
+    # job table already holds the sleep at that point. The wait reaps
+    # it, so no sleep remains once _timed returns.
     (
-        trap 'kill "${_sleep}" 2>/dev/null; exit 0' TERM
+        trap 'kill $(jobs -p) 2>/dev/null; wait; exit 0' TERM
         sleep "${secs}" &
-        _sleep=$!
-        wait "${_sleep}" && kill "${_pid}" 2>/dev/null
+        wait "$!" && kill "${_pid}" 2>/dev/null
     ) >/dev/null 2>&1 &
     local _watcher=$!
     wait "${_pid}" 2>/dev/null; local _rc=$?

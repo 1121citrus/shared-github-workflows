@@ -349,11 +349,64 @@ build() {
         "${LIB_DIR}/build.sh" "${LIB_DIR}/build.entry"
 }
 
+# Count the processes whose command line is exactly "sleep N".
+# Args:
+#   $1 - N, the sleep duration in seconds
+# Returns:
+#   0 and writes the count to stdout
+count_sleeps() {
+    pgrep -f -x "sleep $1" | wc -l | tr -d " "
+}
+
+# Run _timed from build.sh in a fresh Bash, outside dry-run mode.
+# Args:
+#   $@ - _timed's arguments: seconds, then the command
+# Returns:
+#   _timed's status
+run_timed() {
+    bash -c 'DRY_RUN=false; source "$0"; _timed "$@"' \
+        "${LIB_DIR}/build.sh" "$@"
+}
+
 @test "no watchdog sleep outlives a build that runs a timed scan" {
+    local before
+    before="$(count_sleeps 300) $(count_sleeps 600)"
     run build --version 1.2.3 --no-lint --no-test
     [[ "${status}" -eq 0 ]]
     grep -q 'anchore/grype' "${DOCKER_LOG}"
-    run ! grep -q -E '^sleep (300|600)$' < <(ps -o args 2>/dev/null)
+    [[ "$(count_sleeps 300) $(count_sleeps 600)" == "${before}" ]]
+}
+
+@test "_timed returns the command's status when it finishes in time" {
+    run run_timed 30 sh -c 'exit 7'
+    [[ "${status}" -eq 7 ]]
+}
+
+@test "_timed kills a command that outlives its timeout" {
+    local start
+    start=$(date +%s)
+    run run_timed 1 sleep 37
+    [[ "${status}" -ne 0 ]]
+    (( $(date +%s) - start < 20 ))
+    [[ "$(count_sleeps 37)" -eq 0 ]]
+}
+
+# The watchdog is stopped the moment a fast command ends, which is the
+# window in which an unreaped sleep used to escape. Each call is checked,
+# not only the last, and a sleep that escaped could not have exited yet.
+@test "_timed leaves no watchdog sleep behind when the command is fast" {
+    local before i
+    before=$(count_sleeps 307)
+    for i in $(seq 1 100); do
+        run_timed 307 true
+        [[ "$(count_sleeps 307)" -eq "${before}" ]] \
+            || { echo "a watchdog sleep survived call ${i}"; return 1; }
+    done
+}
+
+@test "the _timed watchdog kills its jobs, not a saved PID" {
+    grep -q -F "trap 'kill \$(jobs -p) 2>/dev/null; wait; exit 0' TERM" \
+        "${LIB_DIR}/build.sh"
 }
 
 @test "VERSION records the current SHA-256 of every vendored file" {
