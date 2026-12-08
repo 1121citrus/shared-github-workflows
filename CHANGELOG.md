@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-08
+
 ### Added
 
 - `scan.yml`: the scan job fails while the repository has an open
@@ -347,7 +349,8 @@ and candidate tags).
   semver sub-tags; staging SHA/timestamp tag modes
 - `release-please.yml`: reusable release-please automation
 
-[Unreleased]: https://github.com/1121citrus/shared-github-workflows/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/1121citrus/shared-github-workflows/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/1121citrus/shared-github-workflows/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/1121citrus/shared-github-workflows/compare/v1.3.5...v1.4.0
 [1.3.5]: https://github.com/1121citrus/shared-github-workflows/compare/v1.3.4...v1.3.5
 [1.3.4]: https://github.com/1121citrus/shared-github-workflows/compare/v1.3.3...v1.3.4
