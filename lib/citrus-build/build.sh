@@ -1501,9 +1501,10 @@ _cb_defer_scout() {
     ADVISE_SCOUT=false
 }
 
-# After Stage 2 in the container phase, tell the host that the image
-# exists and which version to scan. Without this file the host runs no
-# Scout stage, so a build that stopped before its image never scans one.
+# In the container phase, at the point where Stage 4c would run, tell the
+# host which image and version to scan. Without this file the host runs
+# no Scout stage: like a build on the host, a build that stops earlier (a
+# failed lint, build, test, or smoke stage) never reaches Scout.
 # Args:
 #   None
 # Returns:
@@ -1515,14 +1516,23 @@ _cb_record_built() {
 }
 
 # The host's Scout phase: Stage 4c and Stage 5b, with the options of the
-# whole build, then the result line.
+# whole build, then the result line for the whole build. The entry point
+# passes the container's exit status in CITRUS_BUILD_CONTAINER_STATUS, so
+# a failure there is reported here, after Scout's own output.
 # Args:
 #   None
 # Returns:
-#   0; exits with the gating status when Scout fails the gate
+#   0; exits with the gating status when Scout or the container failed
 _cb_scout_phase() {
+    local container_status="${CITRUS_BUILD_CONTAINER_STATUS:-0}"
     cb_stage_scan_scout
     cb_stage_advise_scout
+    if [[ "${container_status}" != "0" && "${_gate_failed}" != "1" ]]; then
+        echo "" >&2
+        echo "FAILED: ${full_image}:${VERSION} — the container stages failed" \
+             "(status ${container_status}; see above)" >&2
+        exit "${container_status}"
+    fi
     cb_finish
 }
 
@@ -1613,7 +1623,6 @@ citrus_build_main() {
     _cb_hook_when "${LINT}" lint_extra
     _cb_hook_when true pre_build
     cb_stage_build
-    _cb_record_built
     _cb_hook_when true post_build
     cb_stage_test
     _cb_hook_when "${TEST}" test_extra
@@ -1625,6 +1634,7 @@ citrus_build_main() {
     cb_stage_prime_trivy
     cb_stage_scan_trivy
     cb_stage_scan_grype
+    _cb_record_built
     cb_stage_scan_scout
     _cb_hook_when "${SCAN}" scan_extra
     cb_scan_cleanup

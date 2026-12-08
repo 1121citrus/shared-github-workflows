@@ -213,8 +213,11 @@ and the build goes on; any other Scout failure fails the gate.
 In the toolchain image, Stages 4c and 5b move out of this order: the
 container runs every other stage, and the host then runs these two and
 the result line. The container's `cb_finish` ends with "Container stages
-done" instead of "Done". The build's exit status is the container's
-when that failed, and Scout's otherwise.
+done" instead of "Done". Scout runs only when the container reached
+Stage 4c's place, as it would on the host: a failed lint, build, test,
+or smoke stage ends the build without it. The build's exit status is
+the container's when that failed, and Scout's otherwise, and the last
+line reports the result of the whole build.
 
 Stages, smoke commands, hooks, and replacement functions can read
 `script_dir` (the repository), `full_image` (`REGISTRY/IMAGE_NAME`),

@@ -543,12 +543,33 @@ write_all_hooks() {
     [[ "${output}" == *"not in .scoutignore: CVE-2026-0001"* ]]
 }
 
+@test "a container gate failure ends the build FAILED after a clean Scout" {
+    unset BUILD_TOOLCHAIN
+    STUB_FAIL='aquasec/trivy.*--exit-code 1' \
+        run build --version 1.2.3 --no-lint --no-test
+    [[ "${status}" -eq 1 ]]
+    [[ "${output}" == *"Stage 4c: Scan (Scout)"* ]]
+    [[ "$(tail -n 1 <<< "${output}")" == "FAILED: 1121citrus/demo:1.2.3 — the container stages failed (status 1; see above)" ]]
+    [[ "${output}" != *"Done: "* ]]
+}
+
 @test "a build that stops before its image runs no Scout stage" {
     unset BUILD_TOOLCHAIN
     STUB_FAIL='^buildx build' run build --version 1.2.3 --no-lint
     [[ "${status}" -ne 0 ]]
     [[ "${output}" != *"Docker Scout"* ]]
     [[ "${output}" != *"Stage 4c"* ]]
+}
+
+@test "a failed test stage runs no Scout stage, as on the host" {
+    unset BUILD_TOOLCHAIN
+    write_conf 'TEST_BATS_FILES=(test/x.bats)'
+    STUB_FAIL='bats/bats:' run build --version 1.2.3 --no-lint
+    [[ "${status}" -ne 0 ]]
+    [[ "${output}" == *"Stage 3: Test"* ]]
+    [[ "${output}" != *"Docker Scout"* ]]
+    [[ "${output}" != *"Stage 4c"* ]]
+    [[ "${output}" != *"Done: "* ]]
 }
 
 @test "--help and option errors come from the container alone" {

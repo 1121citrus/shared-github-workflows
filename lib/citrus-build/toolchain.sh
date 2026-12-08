@@ -85,7 +85,7 @@ cb_toolchain_image() {
 # Returns:
 #   the first non-zero status of the two phases, else 0
 cb_toolchain_main() {
-    local repo="$1" lib state image status=0 scout_status=0 version
+    local repo="$1" lib state image status=0 scout_status=0 version reference
     shift
     lib="${repo}/lib/citrus-build"
     image=$(cb_toolchain_image "${lib}/toolchain.Dockerfile")
@@ -102,12 +102,19 @@ cb_toolchain_main() {
     # stage applies; without it there is no image, or nothing to scan.
     if [[ -f "${state}/built" ]]; then
         version=$(sed -n 's/^VERSION=//p' "${state}/built")
-        cb_toolchain_scout "${repo}" "${version}" "$@" || scout_status=$?
+        reference="$(sed -n 's/^IMAGE=//p' "${state}/built"):${version}"
+        cb_toolchain_scout "${repo}" "${version}" "${status}" "$@" \
+            || scout_status=$?
         # A skipped Scout prints no result line; give the build one.
         if [[ ${scout_status} -eq 3 ]]; then
             scout_status=0
-            [[ ${status} -eq 0 ]] && printf '\nDone: %s\n' \
-                "$(sed -n 's/^IMAGE=//p' "${state}/built"):${version}" >&2
+            if [[ ${status} -eq 0 ]]; then
+                printf '\nDone: %s\n' "${reference}" >&2
+            else
+                printf '\nFAILED: %s — the container stages failed (status %s;' \
+                    "${reference}" "${status}" >&2
+                printf ' see above)\n' >&2
+            fi
         fi
     fi
     [[ ${status} -ne 0 ]] && return "${status}"
@@ -136,12 +143,12 @@ cb_toolchain_modern_bash() {
 # library, the stages are reported as skipped.
 # Args:
 #   $1 - repository path; $2 - the version the container built
-#   $3... - ./build arguments
+#   $3 - the container's exit status; $4... - ./build arguments
 # Returns:
 #   3 when skipped; otherwise the Scout phase's exit status
 cb_toolchain_scout() {
-    local repo="$1" version="$2" bash
-    shift 2
+    local repo="$1" version="$2" container_status="$3" bash
+    shift 3
     echo "" >&2
     if ! docker scout version >/dev/null 2>&1; then
         echo "==> Docker Scout: skipped; the Docker Scout CLI plugin is not" \
@@ -155,6 +162,7 @@ cb_toolchain_scout() {
     fi
     echo "==> Docker Scout, on the host" >&2
     CITRUS_BUILD_PHASE=scout BUILD_VERSION="${version}" \
+        CITRUS_BUILD_CONTAINER_STATUS="${container_status}" \
         "${bash}" "${repo}/build" "$@"
 }
 
