@@ -44,7 +44,7 @@ EOF
     PATH="${STUB_DIR}:${PATH}"
 
     write_conf
-    unset BUILD_VERSION BUILD_PUSH BUILD_SCAN BUILD_SMOKE BUILD_EXTRA_ARGS
+    unset BUILD_VERSION BUILD_SCAN BUILD_SMOKE BUILD_EXTRA_ARGS
 }
 
 # Write build.conf: a minimal valid configuration plus any extra lines.
@@ -99,8 +99,20 @@ build() {
         [[ "${output}" == *"${stage}"* ]] || { echo "missing ${stage}"; return 1; }
     done
     [[ "${output}" != *"Stage 5"* ]]
-    [[ "${output}" != *"Stage 6"* ]]
     [[ "$(cat "${DOCKER_LOG}")" == "info --format {{.OSType}}/{{.Architecture}}" ]]
+}
+
+@test "the build never publishes: --push and its options are unknown" {
+    local option
+    for option in --push --platform --no-sbom --no-provenance; do
+        run build --dry-run --version 1.2.3 "${option}"
+        [[ "${status}" -ne 0 ]] || { echo "accepted: ${option}"; return 1; }
+    done
+    run build --version 1.2.3 --no-lint --no-test --advise all
+    [[ "${status}" -eq 0 ]]
+    run ! grep -qE -- '--push|buildx build --platform [^ ]*,' "${DOCKER_LOG}"
+    run build --help
+    [[ "${output}" != *"--push"* ]]
 }
 
 @test "--no-scan skips the scans and the advisements unless --advise follows" {
@@ -151,14 +163,13 @@ build() {
     [[ "${output}" == *"1121citrus/demo:latest"* ]]
 }
 
-@test "dev versions add dev-latest, and a pushed release adds latest" {
+@test "dev versions add dev-latest; release versions add no other tag" {
     run build --dry-run --version dev-abc --no-lint --no-test --no-scan
     [[ "${output}" == *"1121citrus/demo:dev-latest"* ]]
-    run build --dry-run --version 1.2.3 --push --no-lint --no-test --no-scan
-    [[ "${output}" == *"Stage 6: Push 1121citrus/demo:1.2.3"* ]]
-    [[ "${output}" == *"1121citrus/demo:latest"* ]]
-    [[ "${output}" == *"--sbom=true"* ]]
-    [[ "${output}" == *"--provenance=mode=max"* ]]
+    run build --dry-run --version 1.2.3 --no-lint --no-test --no-scan
+    [[ "${status}" -eq 0 ]]
+    [[ "${output}" != *"dev-latest"* ]]
+    [[ "${output}" != *"demo:latest"* ]]
 }
 
 @test "build arguments come in order: version, from the environment, fixed" {
@@ -233,17 +244,12 @@ build() {
     [[ "${output}" == *'docker run --rm 1121citrus/demo:1.2.3 --help > /dev/null'* ]]
 }
 
-@test "a Trivy finding fails the build after the advisements, and blocks a push" {
+@test "a Trivy finding fails the build after the advisements" {
     STUB_FAIL='aquasec/trivy.*--exit-code 1' \
         run build --version 1.2.3 --no-lint --no-test --advise dive
     [[ "${status}" -eq 1 ]]
     [[ "${output}" == *"Stage 5c: Advise (Dive)"* ]]
     [[ "${output}" == *"FAILED: 1121citrus/demo:1.2.3"* ]]
-    STUB_FAIL='aquasec/trivy.*--exit-code 1' \
-        run build --version 1.2.3 --no-lint --no-test --push
-    [[ "${status}" -eq 1 ]]
-    [[ "${output}" == *"refusing to push"* ]]
-    run ! grep -q -- '--push' "${DOCKER_LOG}"
 }
 
 @test "a missing Trivy DB stops the scan with the cause" {
@@ -380,9 +386,6 @@ write_all_hooks() {
     [[ "${status}" -eq 4 ]]
     [[ "${output}" == *"Stage 5c: Advise (Dive)"* ]]
     [[ "${output}" == *"FAILED: 1121citrus/demo:1.2.3"* ]]
-    run build --version 1.2.3 --no-lint --no-test --push
-    [[ "${status}" -eq 4 ]]
-    [[ "${output}" == *"refusing to push"* ]]
 }
 
 @test "hooks run in a dry run and can use run to print their commands" {
@@ -401,6 +404,16 @@ write_all_hooks() {
     [[ "${status}" -eq 0 ]]
     [[ "${output}" == *"Scout scan skipped"* ]]
     [[ "${output}" != *"reviewed and accepted"* ]]
+}
+
+@test "a missing Scout plugin is reported as a skip by the Scout advisement" {
+    write_conf 'SCAN_GATING=(trivy grype)' 'SCAN_ADVISORY=(scout)'
+    export STUB_SCOUT_STATUS=1
+    export STUB_SCOUT_OUT="docker: 'scout' is not a docker command."
+    run build --version 1.2.3 --no-lint --no-test --advise scout
+    [[ "${status}" -eq 0 ]]
+    [[ "${output}" == *"Scout advisory skipped"* ]]
+    [[ "${output}" != *"is not a docker command"* ]]
 }
 
 @test "a Scout failure that names no finding fails the gate" {

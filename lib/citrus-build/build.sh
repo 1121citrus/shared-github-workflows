@@ -518,9 +518,7 @@ _cb_usage() {
 build — local CI equivalent for ${IMAGE_NAME}.
 
 SYNOPSIS
-  build [--push] [--version VERSION]
-        [--platform PLATFORMS] [--registry REGISTRY]
-        [--no-sbom] [--no-provenance]
+  build [--version VERSION] [--registry REGISTRY]
         [--no-lint] [--no-test] [--run-staging]
 EOF
     [[ -n "${SMOKE_TYPE}" ]] && echo "        [--no-smoke]"
@@ -544,19 +542,12 @@ EOF
   3d. Staging   — optional integration harness (only with --run-staging)
   4.  Scan      — gating scans: ${SCAN_GATING[*]}
   5.  Advise    — advisory scans, off by default: ${advisements}
-  6.  Push      — multi-platform rebuild + push (only with --push)
 
 OPTIONS
-  --push              Push the image to the registry after a successful build.
   --version VERSION   Tag the image with VERSION, e.g. "1.2.3". Default:
                       "dev-<git-short-sha>", so local builds are never
                       confused with released artifacts.
-  --platform PLATFORMS
-                      Comma-separated target platforms for --push.
-                      Default: linux/amd64,linux/arm64
-  --registry REGISTRY Registry prefix. Default: 1121citrus
-  --no-sbom           Skip the SBOM attestation (push only).
-  --no-provenance     Skip the provenance attestation (push only).
+  --registry REGISTRY Prefix of the local image name. Default: 1121citrus
   --no-lint           Skip Stage 1.
   --no-test           Skip Stage 3.
   --run-staging       Run test/staging after Stage 3.
@@ -580,7 +571,7 @@ EOF
   --help              Print this message and exit.
 
 ENVIRONMENT
-  BUILD_VERSION, BUILD_PUSH, BUILD_PLATFORM, BUILD_REGISTRY, BUILD_LINT,
+  BUILD_VERSION, BUILD_REGISTRY, BUILD_LINT,
   BUILD_TEST, BUILD_SCAN, BUILD_SCAN_GRYPE, BUILD_SCAN_SCOUT,
   BUILD_REPORT_JSON, BUILD_TEST_SUMMARY_JSON, BUILD_RUN_STAGING,
   BUILD_STAGING_SUMMARY_JSON, BUILD_CACHE_WARN_DAYS, BUILD_EXTRA_ARGS.
@@ -622,16 +613,12 @@ _cb_runtime_defaults() {
     CACHE_WARN_DAYS=${BUILD_CACHE_WARN_DAYS:-${SCAN_CACHE_WARN_DAYS}}
     DRY_RUN=false
     # Set by a failed gating scan so advisory stages still run and the
-    # final exit code still reflects the failure; checked before Stage 6.
+    # final exit code still reflects the failure; checked by cb_finish.
     _gate_failed=0
     _gate_exit=0
     BUILD_REPORT_JSON=${BUILD_REPORT_JSON:-}
     LINT=${BUILD_LINT:-true}
-    PLATFORMS=${BUILD_PLATFORM:-linux/amd64,linux/arm64}
-    PROVENANCE=true
-    PUSH=${BUILD_PUSH:-false}
     REGISTRY=${BUILD_REGISTRY:-1121citrus}
-    SBOM=true
     SMOKE=false
     [[ -n "${SMOKE_TYPE}" ]] && SMOKE=${BUILD_SMOKE:-true}
     TEST=${BUILD_TEST:-true}
@@ -700,12 +687,8 @@ _cb_parse_advisements() {
 _cb_parse_args() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            --push)             PUSH=true ;;
             --version)          _require_value "$1" "${2:-}"; VERSION="$2"; shift ;;
-            --platform)         _require_value "$1" "${2:-}"; PLATFORMS="$2"; shift ;;
             --registry)         _require_value "$1" "${2:-}"; REGISTRY="$2"; shift ;;
-            --no-sbom)          SBOM=false ;;
-            --no-provenance)    PROVENANCE=false ;;
             --no-lint)          LINT=false ;;
             --no-test)          TEST=false ;;
             --run-staging)      RUN_STAGING=true ;;
@@ -790,26 +773,16 @@ _cb_post_parse() {
         _cb_build_args+=("--build-arg" "${name}")
     done
 
-    # Dev builds are tagged dev-<commit> and dev-latest. "latest" is added
-    # for release builds that are pushed, and also for local builds when
-    # IMAGE_LATEST_ON_LOCAL is true (test scripts default to IMAGE:latest).
+    # Dev builds are also tagged dev-latest. Local builds are tagged
+    # latest when IMAGE_LATEST_ON_LOCAL is true (test scripts default to
+    # IMAGE:latest).
     full_image="${REGISTRY}/${IMAGE_NAME}"
+    tags=("--tag" "${full_image}:${VERSION}")
     if [[ "${IMAGE_LATEST_ON_LOCAL}" == "true" ]]; then
-        tags=("--tag" "${full_image}:${VERSION}" "--tag" "${full_image}:latest")
-        if [[ "${VERSION}" == dev-* ]]; then
-            tags+=("--tag" "${full_image}:dev-latest")
-        fi
-        if [[ "${PUSH}" == "true" && "${VERSION}" == dev-* ]]; then
-            tags=("--tag" "${full_image}:${VERSION}" "--tag" "${full_image}:dev-latest")
-        fi
-    else
-        tags=("--tag" "${full_image}:${VERSION}")
-        if [[ "${VERSION}" == dev-* ]]; then
-            tags+=("--tag" "${full_image}:dev-latest")
-        fi
-        if [[ "${PUSH}" == "true" && "${VERSION}" != dev-* ]]; then
-            tags+=("--tag" "${full_image}:latest")
-        fi
+        tags+=("--tag" "${full_image}:latest")
+    fi
+    if [[ "${VERSION}" == dev-* ]]; then
+        tags+=("--tag" "${full_image}:dev-latest")
     fi
 }
 
@@ -835,8 +808,6 @@ cb_banner() {
     fi
 
     echo "Image:     ${full_image}:${VERSION}" >&2
-    echo "Platforms: ${PLATFORMS}" >&2
-    echo "Push:      ${PUSH}" >&2
     echo "Trivy DB:  volume:${TRIVY_CACHE_VOLUME}" >&2
     echo "Grype DB:  volume:${GRYPE_CACHE_VOLUME}" >&2
     if [[ -n "${SCAN_CACHE_WARN_DAYS}" ]] \
@@ -1382,8 +1353,10 @@ cb_stage_advise_scout() {
     status=$?
     set -e
     if [[ ${status} -ne 0 ]] \
-        && grep -qiE 'not found|cannot pull|failed to resolve' <<< "${out}"; then
-        echo "    Scout advisory skipped: docker/scout-cli image unavailable." >&2
+        && grep -qiE 'not found|cannot pull|failed to resolve|is not a docker command' \
+            <<< "${out}"; then
+        echo "    Scout advisory skipped: the Docker Scout CLI plugin or its" \
+             "image is unavailable." >&2
     else
         echo "${out}" >&2
     fi
@@ -1480,56 +1453,6 @@ cb_stage_advise_churn() {
     fi
 }
 
-# Stage 6: multi-platform rebuild and push, only with --push. Refuses to
-# push after a failed gating scan.
-# Args:
-#   None
-# Returns:
-#   0; exits with the gating status after a failed scan
-cb_stage_push() {
-    [[ "${PUSH}" == "true" ]] || return 0
-    if [[ "${_gate_failed}" == "1" ]]; then
-        echo "    Error: refusing to push — a gating scan (Trivy or Scout)" \
-             "failed earlier; see Stage 4/4c output above" >&2
-        exit "${_gate_exit}"
-    fi
-
-    echo "==> Stage 6: Push ${full_image}:${VERSION} (${PLATFORMS})" >&2
-
-    # Releases also push :latest; dev builds push :dev-latest.
-    local -a push_tags=("--tag" "${full_image}:${VERSION}")
-    if [[ "${VERSION}" == dev-* ]]; then
-        push_tags+=("--tag" "${full_image}:dev-latest")
-    else
-        push_tags+=("--tag" "${full_image}:latest")
-    fi
-
-    local provenance_flag="--provenance=false"
-    [[ "${PROVENANCE}" == "true" ]] && provenance_flag="--provenance=mode=max"
-
-    local -a push_cmd=(
-        docker buildx build
-        --platform "${PLATFORMS}"
-        "${push_tags[@]}"
-        "${_cb_build_args[@]}"
-        "--sbom=${SBOM}"
-        "${provenance_flag}"
-        --push
-    )
-    if [[ -n "${BUILD_EXTRA_ARGS:-}" ]]; then
-        # shellcheck disable=SC2206
-        push_cmd+=(${BUILD_EXTRA_ARGS})
-    fi
-    push_cmd+=("${script_dir}")
-
-    if [[ "${DRY_RUN}" == "true" ]]; then
-        echo "[DRY RUN] Would execute:" >&2
-        printf '  %s \\\n' "${push_cmd[@]}"
-    else
-        "${push_cmd[@]}"
-    fi
-}
-
 # Report the overall result. A failed gating scan fails the build here,
 # after every advisory stage has run.
 # Args:
@@ -1555,7 +1478,7 @@ _CB_HOOKS=(pre_lint lint_extra pre_build post_build test_extra smoke_extra
     scan_extra report_extra)
 
 # Record a gating failure from a hook, the way the gating scans do: the
-# build goes on through the advisory stages, then fails, and never pushes.
+# build goes on through the advisory stages, then fails.
 # Args:
 #   $1 - exit status for the build (optional, default 1)
 # Returns:
@@ -1649,6 +1572,5 @@ citrus_build_main() {
     cb_stage_advise_metrics
     cb_stage_advise_churn
     _cb_hook_when true report_extra
-    cb_stage_push
     cb_finish
 }

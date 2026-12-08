@@ -1,8 +1,9 @@
 # citrus build library
 
 The shared `./build` for the 1121citrus image repositories. It lints,
-builds, tests, and scans an image, and publishes it with `--push`. It
-does on a workstation what the shared CI pipeline does on GitHub.
+builds, tests, and scans an image. It does on a workstation what the
+shared CI pipeline does on GitHub. Publishing an image is a separate,
+manual step.
 
 ## Contents
 
@@ -29,8 +30,7 @@ else is installed on the host: every tool runs from a pinned image.
 
 A gating scan that finds a HIGH or CRITICAL vulnerability fails the
 build, but only after the remaining scans and advisory stages have run,
-so one report never hides another. `--push` refuses to publish after a
-failed gating scan.
+so one report never hides another.
 
 Scanner databases are cached in Docker volumes named
 `<image>-trivy-cache` and `<image>-grype-cache`. Use
@@ -144,8 +144,8 @@ A scan also reads these optional files from the repository root:
 thresholds).
 
 The environment overrides a default, and a command-line option
-overrides the environment: `BUILD_VERSION`, `BUILD_PUSH`,
-`BUILD_PLATFORM`, `BUILD_REGISTRY`, `BUILD_LINT`, `BUILD_TEST`,
+overrides the environment: `BUILD_VERSION`, `BUILD_REGISTRY`,
+`BUILD_LINT`, `BUILD_TEST`,
 `BUILD_SMOKE`, `BUILD_COVERAGE`, `BUILD_SCAN`, `BUILD_SCAN_GRYPE`,
 `BUILD_SCAN_SCOUT`, `BUILD_RUN_STAGING`, `BUILD_CACHE_WARN_DAYS`,
 `BUILD_REPORT_JSON`, `BUILD_TEST_SUMMARY_JSON`,
@@ -176,11 +176,11 @@ once when it is switched off.
 | 5d | `cb_stage_coverage` | bats-kcov, advisory |
 | 5f | `cb_stage_advise_metrics` | scc, advisory |
 | 5h | `cb_stage_advise_churn` | Git history, advisory |
-| 6 | `cb_stage_push` | Only with `--push` |
 | Result | `cb_finish` | Fails after a failed gating scan |
 
-Stage 4c filters Scout's findings through `.scoutignore`. Stage 6
-rebuilds for every platform, with an SBOM and provenance attestation.
+Stage 4c filters Scout's findings through `.scoutignore`. When the
+Docker Scout plugin is not installed, Stages 4c and 5b report a skip
+and the build goes on; any other Scout failure fails the gate.
 
 Stages, smoke commands, hooks, and replacement functions can read
 `script_dir` (the repository), `full_image` (`REGISTRY/IMAGE_NAME`),
@@ -215,7 +215,7 @@ switched off.
 - A hook that fails stops the build, like a stage does.
 - `hook_scan_extra` can fail the gate with `cb_gate_fail [STATUS]`: the
   build continues through the advisory stages, then fails with STATUS
-  (default 1), and `--push` refuses to publish. The image archive is
+  (default 1). The image archive is
   still at `${_scan_tar}` during this hook.
 - A `hook_` function whose name is not in the table stops the build, so
   a misspelled hook cannot silently never run.

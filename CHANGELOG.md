@@ -17,7 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   differences: a dry run no longer runs `scc` for the metrics
   advisement, the entrypoint smoke check's dry run shows the real image
   instead of unexpanded variables, and the scan timeout no longer leaves
-  a `sleep` process running after each timed scan. `VERSION` records a
+  a `sleep` process running after each timed scan. It never publishes:
+  the generated scripts' `--push` stage and its `--platform`,
+  `--no-sbom`, and `--no-provenance` options are gone, because images
+  are published by hand with the release checks. `VERSION` records a
   SHA-256 for each vendored file, written by
   `dev/bin/citrus-build-version`.
 - `lib/citrus-build`: named hooks. `build.hooks.sh` can define
@@ -32,7 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plugin (`'scout' is not a docker command`) or an authentication error
   passed the gate. A missing plugin is now reported as a skip, like an
   unavailable Scout image, and any other failure without findings fails
-  the gate.
+  the gate. The Scout advisement (Stage 5b) reports a missing plugin as
+  a skip too, instead of printing Docker's error.
 - `test/citrus-build.bats`: unit tests for the library with a stub
   `docker`, run by `workflow-tests.yml`.
 
