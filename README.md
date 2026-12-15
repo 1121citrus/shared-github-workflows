@@ -76,8 +76,13 @@ even if another failed (deferred exit), so a run reports every
 scanner's findings together.
 
 The job also fails while the repository has an open Dependabot pull
-request: apply the update on the development branch, or close the pull
-request when it is superseded or declined.
+request that the commit under test does not apply: apply the update on
+the development branch, or close the pull request when it is superseded
+or declined. Dependabot opens its pull requests against `main` and
+closes one only when the change lands there, so on any other branch a
+pull request passes once every line it adds is already in the same file
+(ignoring whitespace). On `main` and on tags, any open pull request
+fails.
 
 Docker Scout needs a Docker Hub login. Pass the `DOCKERHUB_USERNAME` and
 `DOCKERHUB_TOKEN` secrets (`secrets: inherit`); without them, Scout is

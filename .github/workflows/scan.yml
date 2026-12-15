@@ -9,7 +9,8 @@ name: Scan
 # the job fails at the end if any found one (deferred exit, same rule
 # the local `build` script uses — see each caller repo's SECURITY.md).
 # The job also fails while the repository has an open Dependabot pull
-# request. Docker Scout needs the DOCKERHUB_USERNAME and DOCKERHUB_TOKEN
+# request that the commit under test does not apply (any open one on
+# main or a tag). Docker Scout needs the DOCKERHUB_USERNAME and DOCKERHUB_TOKEN
 # secrets, and is skipped with a warning without them.
 #
 # This matches the generated local `build` script's Stage 4b, fixed
@@ -279,11 +280,17 @@ jobs:
                   "${grype_cfg[@]}" --fail-on high \
                   "${{ inputs.image }}:latest"
 
-      # Fails while the repository has an open Dependabot pull request:
-      # an update Dependabot proposed is neither applied nor declined, so
-      # the image may be missing a fix. Apply the update on the
-      # development branch, or close the pull request when it is
-      # superseded or declined. A failed query fails the step too.
+      # Fails while the repository has an open Dependabot pull request
+      # that the commit under test does not apply: an update Dependabot
+      # proposed is neither applied nor declined, so the image may be
+      # missing a fix. Apply the update on the development branch, or
+      # close the pull request when it is superseded or declined.
+      # Dependabot opens its pull requests against main and closes one
+      # only when the change lands there. So that dev and staging can
+      # prove a fix first, a pull request whose added lines are all
+      # present in the commit under test passes on any ref except the
+      # default branch (main) and tags, which stay strict. A failed
+      # query fails the step too.
       # continue-on-error so the final step reports it with the scans.
       - name: Open Dependabot pull requests
         id: dependabot
@@ -292,19 +299,81 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          COMMIT_SHA: ${{ github.sha }}
         run: |
           set -uo pipefail
+
+          # A pull request is applied when every line it adds is in the
+          # same file at the commit, ignoring whitespace. Anything that
+          # cannot be read counts as not applied.
+          pr_applied() {
+              local number="${1}" added file line wanted
+              local loaded="" current=""
+              added=$(gh api --paginate \
+                  "repos/${REPOSITORY}/pulls/${number}/files" \
+                  --jq '.[] | .filename as $f | (.patch // "")
+                      | split("\n")[] | select(startswith("+"))
+                      | "\($f)\t\(.[1:])"') || return 1
+              [[ -n "${added}" ]] || return 1
+              while IFS=$'\t' read -r file line; do
+                  if [[ "${file}" != "${loaded}" ]]; then
+                      current=$(gh api \
+                          -H 'Accept: application/vnd.github.raw' \
+                          "repos/${REPOSITORY}/contents/${file}?ref=${COMMIT_SHA}" \
+                          </dev/null | tr -d '[:blank:]') || return 1
+                      loaded="${file}"
+                  fi
+                  wanted=$(printf '%s' "${line}" | tr -d '[:blank:]')
+                  [[ -n "${wanted}" ]] || continue
+                  grep -qxF -- "${wanted}" <<<"${current}" || return 1
+              done <<<"${added}"
+          }
+
           prs=$(gh pr list --repo "${REPOSITORY}" --state open \
               --author app/dependabot --limit 100 \
               --json number,title,url \
-              --template '{{range .}}#{{.number}} {{.title}} {{.url}}{{"\n"}}{{end}}')
+              --template '{{range .}}#{{.number}} {{.title}} {{.url}}{{"\n"}}{{end}}') \
+              || exit 1
 
-          if [[ -n "${prs}" ]]; then
+          if [[ -z "${prs}" ]]; then
+              echo "No open Dependabot pull requests"
+              exit 0
+          fi
+
+          # main and tags: any open pull request fails.
+          if [[ "${REF_TYPE}" == tag ||
+                  "${REF_NAME}" == "${DEFAULT_BRANCH:-main}" ]]; then
               echo "Open Dependabot pull requests; apply or close each:" >&2
               printf '%s\n' "${prs}" >&2
               exit 1
           fi
-          echo "No open Dependabot pull requests"
+
+          # Other refs: only a pull request not yet applied fails.
+          unapplied=""
+          while IFS= read -r pr; do
+              [[ -n "${pr}" ]] || continue
+              number="${pr%% *}"
+              # gh reads stdin: without /dev/null it would swallow the
+              # rest of ${prs}, and the next pull request would be skipped.
+              if pr_applied "${number#\#}" </dev/null; then
+                  echo "${number} is applied on ${REF_NAME}; Dependabot" \
+                      "closes it when the change reaches" \
+                      "${DEFAULT_BRANCH:-main}"
+              else
+                  unapplied+="${pr}"$'\n'
+              fi
+          done <<<"${prs}"
+
+          if [[ -n "${unapplied}" ]]; then
+              echo "Open Dependabot pull requests not applied on" \
+                  "${REF_NAME}; apply or close each:" >&2
+              printf '%s' "${unapplied}" >&2
+              exit 1
+          fi
+          echo "Every open Dependabot pull request is applied"
 
       - name: Fail if any scanner or the Dependabot check failed
         if: |

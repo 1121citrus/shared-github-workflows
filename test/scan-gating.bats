@@ -240,8 +240,58 @@ _extract_install_script() {
     sed -n '/^  scan:$/,/^  # ──/p' "${pipeline}" | grep -qx '    secrets: inherit'
 }
 
+# Extract the Dependabot step and select the strict case by default: a run
+# on the default branch. Tests that exercise another ref override these.
 _extract_dependabot_script() {
     _extract_step_script '^      - name: Open Dependabot pull requests$' "${1}"
+    export REF_TYPE="${REF_TYPE:-branch}" REF_NAME="${REF_NAME:-main}"
+    export DEFAULT_BRANCH=main COMMIT_SHA=abc123
+}
+
+# A fake gh for the applied-on-ref rule. Arguments: the `pr list` output.
+# Files the fake serves, under ${BATS_TEST_TMPDIR}/gh-data:
+#   files-<number>   tab-separated "<file><TAB><added line>" per added line
+#   content/<file>   the file at the commit under test
+# A pull request with no files-<number> makes its file query fail.
+_stub_gh_applied() {
+    mkdir -p "${BATS_TEST_TMPDIR}/gh-data/content"
+    printf '%s' "$1" > "${BATS_TEST_TMPDIR}/gh-data/pr-list"
+    cat > "${BATS_TEST_TMPDIR}/gh" << 'EOF'
+#!/usr/bin/env bash
+data="${BATS_TEST_TMPDIR}/gh-data"
+# The real gh reads stdin; drain it so a caller that leaves its own input
+# attached to gh loses data here, as it would in production.
+[[ -t 0 ]] || cat > /dev/null
+if [[ "$1" == pr ]]; then
+    cat "${data}/pr-list"
+    exit 0
+fi
+for arg in "$@"; do
+    if [[ "${arg}" == */pulls/*/files ]]; then
+        number="${arg%/files}"
+        number="${number##*/}"
+        [[ -f "${data}/files-${number}" ]] || exit 1
+        cat "${data}/files-${number}"
+        exit 0
+    fi
+    if [[ "${arg}" == */contents/* ]]; then
+        path="${arg#*/contents/}"
+        path="${path%%\?*}"
+        [[ -f "${data}/content/${path}" ]] || exit 1
+        cat "${data}/content/${path}"
+        exit 0
+    fi
+done
+exit 1
+EOF
+    chmod +x "${BATS_TEST_TMPDIR}/gh"
+}
+
+_run_dependabot_step() {
+    local script="${BATS_TEST_TMPDIR}/dependabot.sh"
+    _extract_dependabot_script "${script}"
+    REPOSITORY=owner/repo PATH="${BATS_TEST_TMPDIR}:${PATH}" \
+        _run_step "${script}"
 }
 
 # A fake `gh pr list` printing $1 and exiting $2.
@@ -294,4 +344,125 @@ _stub_gh() {
         | grep -q 'continue-on-error: true'
     sed -n "${gate_line},\$p" "${WORKFLOW}" \
         | grep -qF "steps.dependabot.outcome == 'failure'"
+}
+
+# A dev run: a pull request already applied on the commit passes.
+@test "Dependabot check passes on dev when the pull request is applied" {
+    _stub_gh_applied '#34 Bump golang https://example.invalid/34'
+    printf 'Dockerfile\tFROM golang:1.27.5-alpine AS builder\n' \
+        > "${BATS_TEST_TMPDIR}/gh-data/files-34"
+    printf 'FROM scratch\nFROM golang:1.27.5-alpine AS builder\n' \
+        > "${BATS_TEST_TMPDIR}/gh-data/content/Dockerfile"
+
+    REF_NAME=dev _run_dependabot_step
+    [[ "${status}" -eq 0 ]]
+    [[ "${output}" == *'#34 is applied on dev'*'reaches main'* ]]
+}
+
+# Whitespace differs between the pull request and the repository.
+@test "Dependabot check ignores whitespace when matching added lines" {
+    _stub_gh_applied '#43 Update idna https://example.invalid/43'
+    printf 'requirements.txt\tidna >=3.22\n' \
+        > "${BATS_TEST_TMPDIR}/gh-data/files-43"
+    printf 'idna >= 3.22\n' \
+        > "${BATS_TEST_TMPDIR}/gh-data/content/requirements.txt"
+
+    REF_NAME=dev _run_dependabot_step
+    [[ "${status}" -eq 0 ]]
+}
+
+# Negative control: the branch still has the old version.
+@test "Dependabot check fails on dev when the pull request is not applied" {
+    _stub_gh_applied '#34 Bump golang https://example.invalid/34'
+    printf 'Dockerfile\tFROM golang:1.27.5-alpine AS builder\n' \
+        > "${BATS_TEST_TMPDIR}/gh-data/files-34"
+    printf 'FROM golang:1.27.4-alpine AS builder\n' \
+        > "${BATS_TEST_TMPDIR}/gh-data/content/Dockerfile"
+
+    REF_NAME=dev _run_dependabot_step
+    [[ "${status}" -eq 1 ]]
+    [[ "${output}" == *'not applied on dev'*'#34 Bump golang'* ]]
+}
+
+@test "Dependabot check fails on dev when one of two pull requests is not applied" {
+    _stub_gh_applied "$(printf '#34 A https://x/34\n#35 B https://x/35\n')"
+    printf 'Dockerfile\tFROM a:2\n' > "${BATS_TEST_TMPDIR}/gh-data/files-34"
+    printf 'FROM a:2\n' > "${BATS_TEST_TMPDIR}/gh-data/content/Dockerfile"
+    printf 'req.txt\tb>=2\n' > "${BATS_TEST_TMPDIR}/gh-data/files-35"
+    printf 'b>=1\n' > "${BATS_TEST_TMPDIR}/gh-data/content/req.txt"
+
+    REF_NAME=dev _run_dependabot_step
+    [[ "${status}" -eq 1 ]]
+    [[ "${output}" == *'#34 is applied on dev'* ]]
+    [[ "${output}" == *'#35 B'* ]]
+}
+
+@test "Dependabot check fails when a file the pull request changes is missing" {
+    _stub_gh_applied '#34 Bump golang https://example.invalid/34'
+    printf 'Dockerfile\tFROM golang:1.27.5-alpine\n' \
+        > "${BATS_TEST_TMPDIR}/gh-data/files-34"
+
+    REF_NAME=dev _run_dependabot_step
+    [[ "${status}" -eq 1 ]]
+}
+
+@test "Dependabot check fails when the pull request file list cannot be read" {
+    _stub_gh_applied '#34 Bump golang https://example.invalid/34'
+
+    REF_NAME=dev _run_dependabot_step
+    [[ "${status}" -eq 1 ]]
+}
+
+@test "Dependabot check fails when the pull request adds no lines" {
+    _stub_gh_applied '#34 Remove x https://example.invalid/34'
+    : > "${BATS_TEST_TMPDIR}/gh-data/files-34"
+
+    REF_NAME=dev _run_dependabot_step
+    [[ "${status}" -eq 1 ]]
+}
+
+# main and tags stay strict even when the change is applied.
+@test "Dependabot check fails on the default branch even when applied" {
+    _stub_gh_applied '#34 Bump golang https://example.invalid/34'
+    printf 'Dockerfile\tFROM golang:1.27.5-alpine\n' \
+        > "${BATS_TEST_TMPDIR}/gh-data/files-34"
+    printf 'FROM golang:1.27.5-alpine\n' \
+        > "${BATS_TEST_TMPDIR}/gh-data/content/Dockerfile"
+
+    REF_NAME=main _run_dependabot_step
+    [[ "${status}" -eq 1 ]]
+    [[ "${output}" == *'apply or close each'*'#34 Bump golang'* ]]
+}
+
+@test "Dependabot check fails on a tag even when applied" {
+    _stub_gh_applied '#34 Bump golang https://example.invalid/34'
+    printf 'Dockerfile\tFROM golang:1.27.5-alpine\n' \
+        > "${BATS_TEST_TMPDIR}/gh-data/files-34"
+    printf 'FROM golang:1.27.5-alpine\n' \
+        > "${BATS_TEST_TMPDIR}/gh-data/content/Dockerfile"
+
+    REF_TYPE=tag REF_NAME=v1.2.3 _run_dependabot_step
+    [[ "${status}" -eq 1 ]]
+}
+
+@test "Dependabot check still fails on dev when the pull request query fails" {
+    _stub_gh 'HTTP 403: Resource not accessible by integration' 1
+
+    REF_NAME=dev _run_dependabot_step
+    [[ "${status}" -ne 0 ]]
+}
+
+# A pull request that changes two files, each read from the commit.
+@test "Dependabot check reads every file of a multi-file pull request" {
+    _stub_gh_applied "$(printf '#50 A https://x/50\n#51 B https://x/51\n')"
+    printf 'a.txt\tx=2\nb.txt\ty=2\n' > "${BATS_TEST_TMPDIR}/gh-data/files-50"
+    printf 'x=2\n' > "${BATS_TEST_TMPDIR}/gh-data/content/a.txt"
+    printf 'y=2\n' > "${BATS_TEST_TMPDIR}/gh-data/content/b.txt"
+    printf 'c.txt\tz=2\n' > "${BATS_TEST_TMPDIR}/gh-data/files-51"
+    printf 'z=1\n' > "${BATS_TEST_TMPDIR}/gh-data/content/c.txt"
+
+    REF_NAME=dev _run_dependabot_step
+    [[ "${status}" -eq 1 ]]
+    [[ "${output}" == *'#50 is applied on dev'* ]]
+    [[ "${output}" == *'#51 B'* ]]
 }

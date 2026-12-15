@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.2] - 2026-12-15
+
+### Changed
+
+- `scan.yml`: the open-Dependabot-pull-request check now passes, with a
+  notice, for a pull request that the commit under test already applies,
+  on any ref except the default branch and tags. Dependabot opens its
+  pull requests against `main` and closes one only when the change lands
+  there, so the check used to stay red on `dev` and `staging` after the
+  fix was applied, and a fix could not be proved before release. A pull
+  request counts as applied when every line it adds is present in the
+  same file at the commit, ignoring whitespace. A pull request that
+  cannot be read, adds no lines, or is not applied still fails, and
+  `main` and tags stay strict.
+
 ## [1.6.1] - 2026-12-08
 
 ### Fixed
