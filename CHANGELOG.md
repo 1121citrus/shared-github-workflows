@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.3] - 2026-12-15
+
+### Changed
+
+- `lib/citrus-build`: Stage 4d (open Dependabot pull requests) now
+  applies the rule `scan.yml` has had since 1.6.2. Off `main`, a pull
+  request whose added lines are all present in the same file of the
+  working tree passes with a notice; on `main`, on a detached HEAD, or
+  when the branch cannot be read, any open pull request still fails.
+  The strict branch is the new setting `SCAN_DEPENDABOT_STRICT_BRANCH`
+  (default `main`). A pull request that cannot be read, adds no lines,
+  or is not applied still fails.
+
 ## [1.6.2] - 2026-12-15
 
 ### Changed

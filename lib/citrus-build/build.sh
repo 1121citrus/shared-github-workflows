@@ -88,6 +88,7 @@ _cb_default_settings() {
     [[ -v SCAN_ADVISORY ]] || SCAN_ADVISORY=()
     : "${SCAN_CACHE_WARN_DAYS:=}"
     : "${SCAN_DEPENDABOT_REPOSITORY:=}"
+    : "${SCAN_DEPENDABOT_STRICT_BRANCH:=main}"
     [[ -v SCAN_GATING ]] || SCAN_GATING=(trivy grype scout)
     : "${SCAN_TRIVY_IGNOREFILE:=}"
 }
@@ -1341,6 +1342,30 @@ cb_stage_scan_scout() {
 # shellcheck disable=SC2016  # jq string interpolation, not Bash
 _CB_DEPENDABOT_FILTER='.[] | select(.user.login == "dependabot[bot]") | "#\(.number) \(.title) \(.html_url)"'
 
+# The jq filter for Stage 4d's applied check: one "file<TAB>line" per
+# line a pull request adds.
+# shellcheck disable=SC2016  # jq variables and interpolation, not Bash
+_CB_PR_ADDED_FILTER='.[] | .filename as $f | (.patch // "") | split("\n")[] | select(startswith("+")) | "\($f)\t\(.[1:])"'
+
+# Say whether Stage 4d is strict: any open Dependabot pull request fails.
+# Dependabot opens its pull requests against the default branch and
+# closes one only when the change lands there. So that a fix can be
+# proved on dev before it is released, only the strict branch
+# (SCAN_DEPENDABOT_STRICT_BRANCH, default main), a detached HEAD (a tag
+# checkout), or a checkout whose branch cannot be read is strict.
+# Args:
+#   None
+# Returns:
+#   0 when strict; 1 when a pull request the tree applies may pass
+_cb_dependabot_strict() {
+    local branch
+    branch=$(git -C "${script_dir}" branch --show-current 2>/dev/null) \
+        || return 0
+    [[ -n "${branch}" ]] || return 0
+    [[ "${branch}" != "${SCAN_DEPENDABOT_STRICT_BRANCH}" ]] || return 0
+    return 1
+}
+
 # Print the GitHub repository Stage 4d checks, as OWNER/NAME: the
 # SCAN_DEPENDABOT_REPOSITORY setting, else the last two parts of the
 # origin remote's URL (an HTTPS URL, or host:OWNER/NAME for SSH, which
@@ -1389,6 +1414,45 @@ cb_dependabot_open_prs() {
         <<< "${json}"
 }
 
+# Say whether the working tree already applies a pull request: every
+# line the pull request adds is present in the same file of the tree,
+# ignoring whitespace. Anything that cannot be read counts as not
+# applied.
+# Args:
+#   $1 - OWNER/NAME
+#   $2 - pull request number
+# Returns:
+#   0 when applied; 1 when not applied or unreadable
+cb_dependabot_pr_applied() {
+    local repo="$1" number="$2" token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+    local url="https://api.github.com/repos/${repo}/pulls/${number}/files?per_page=100"
+    local json added file line wanted current loaded=""
+
+    # The files the pull request changes, through the same pinned images.
+    json=$(
+        if [[ -n "${token}" ]]; then
+            printf 'header = "Authorization: Bearer %s"\n' "${token}"
+        fi | docker run --rm -i "${CURL_IMAGE}:${CURL_TAG}" --config - \
+            -fsS -H 'Accept: application/vnd.github+json' "${url}"
+    ) || return 1
+    added=$(docker run --rm -i "${JQ_IMAGE}:${JQ_TAG}" -r \
+        "${_CB_PR_ADDED_FILTER}" <<< "${json}") || return 1
+    [[ -n "${added}" ]] || return 1
+
+    # Compare each added line with the file in the tree. The lines come
+    # on descriptor 3 so nothing inside the loop can read them.
+    while IFS=$'\t' read -r -u 3 file line; do
+        [[ -f "${script_dir}/${file}" ]] || return 1
+        if [[ "${file}" != "${loaded}" ]]; then
+            current=$(tr -d '[:blank:]' < "${script_dir}/${file}")
+            loaded="${file}"
+        fi
+        wanted=$(printf '%s' "${line}" | tr -d '[:blank:]')
+        [[ -n "${wanted}" ]] || continue
+        grep -qxF -- "${wanted}" <<< "${current}" || return 1
+    done 3<<< "${added}"
+}
+
 # Stage 4d: fail the gate while the repository has an open Dependabot
 # pull request, as the CI scan job does. An update that was neither
 # applied nor declined may be a missing fix: apply it, or close the pull
@@ -1423,10 +1487,33 @@ cb_stage_dependabot() {
         _cb_gate_fail_keep
         return 0
     fi
+    # Off the strict branch, a pull request the tree applies is no
+    # failure: Dependabot closes it when the change reaches that branch.
+    local applied_all=false
+    if [[ -n "${prs}" ]] && ! _cb_dependabot_strict; then
+        local pr number unapplied=""
+        while IFS= read -r -u 4 pr; do
+            [[ -n "${pr}" ]] || continue
+            number="${pr%% *}"
+            if cb_dependabot_pr_applied "${repo}" "${number#\#}"; then
+                echo "    ${number} is applied in this tree; Dependabot" \
+                     "closes it when the change reaches" \
+                     "${SCAN_DEPENDABOT_STRICT_BRANCH}" >&2
+            else
+                unapplied+="${pr}"$'\n'
+            fi
+        done 4<<< "${prs}"
+        prs="${unapplied%$'\n'}"
+        [[ -n "${prs}" ]] || applied_all=true
+    fi
     if [[ -n "${prs}" ]]; then
         echo "    Open Dependabot pull requests; apply or close each:" >&2
         echo "      ${prs//$'\n'/$'\n'      }" >&2
         _cb_gate_fail_keep
+        return 0
+    fi
+    if [[ "${applied_all}" == true ]]; then
+        echo "    Every open Dependabot pull request is applied" >&2
         return 0
     fi
     echo "    No open Dependabot pull requests" >&2

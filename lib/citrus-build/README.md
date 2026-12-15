@@ -36,8 +36,13 @@ so one report never hides another.
 The build also fails while the repository has an open Dependabot pull
 request (Stage 4d), as CI does: an update that was neither applied nor
 declined may be a missing fix. Apply it, or close the pull request when
-it is superseded or declined. The check needs network access to
-`api.github.com`; `--no-scan` skips it with the scans.
+it is superseded or declined. Dependabot opens its pull requests against
+`main` and closes one only when the change lands there, so off `main` a
+pull request passes once every line it adds is already in the same file
+of the working tree (whitespace ignored): a fix can be proved on `dev`
+before it is released. On `main`, on a detached HEAD, and when the
+branch cannot be read, any open pull request fails. The check needs
+network access to `api.github.com`; `--no-scan` skips it with the scans.
 
 `./build` does not publish the image. Publishing is a separate, manual
 step of a release.
@@ -162,6 +167,8 @@ contain `$(...)` are evaluated when it is sourced. Every setting except
 - `SCAN_DEPENDABOT_REPOSITORY` (empty: from the `origin` remote): the
   GitHub repository, as `OWNER/NAME`, that Stage 4d checks for open
   Dependabot pull requests.
+- `SCAN_DEPENDABOT_STRICT_BRANCH` (`main`): the branch on which any
+  open Dependabot pull request fails Stage 4d, applied or not.
 - `SCAN_TRIVY_IGNOREFILE` (empty): a Trivy ignorefile, relative to the
   repository.
 

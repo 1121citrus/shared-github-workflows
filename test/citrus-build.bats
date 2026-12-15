@@ -37,11 +37,31 @@ fi
 # for the test to read, and jq answers with STUB_DEPENDABOT_OUT.
 if [[ "$1" == run && "$*" == *" curlimages/curl:"* ]]; then
     cat > "${DOCKER_LOG}.curl-stdin"
-    echo '[]'
+    # A pull request's files query echoes its URL, so the jq stub can tell
+    # which pull request it answers; the list query answers [].
+    if [[ "$*" == *"/files?"* ]]; then
+        printf '["%s"]\n' "${*: -1}"
+    else
+        echo '[]'
+    fi
     exit 0
 fi
 if [[ "$1" == run && "$*" == *" ghcr.io/jqlang/jq:"* ]]; then
-    cat > /dev/null
+    stdin=$(cat)
+    # The applied check's filter reads a pull request's files; every
+    # other jq call lists the open pull requests. The answer for pull
+    # request N is STUB_PR_ADDED_OUT_N, else STUB_PR_ADDED_OUT.
+    if [[ "$*" == *".filename"* ]]; then
+        number="${stdin#*pulls/}"
+        number="${number%%/*}"
+        per_pr="STUB_PR_ADDED_OUT_${number}"
+        if [[ -n "${!per_pr+x}" ]]; then
+            printf '%s' "${!per_pr}"
+        else
+            printf '%s' "${STUB_PR_ADDED_OUT:-}"
+        fi
+        exit 0
+    fi
     printf '%s' "${STUB_DEPENDABOT_OUT:-}"
     exit 0
 fi
@@ -814,4 +834,109 @@ EOF
     [[ -n "${packages}" ]]
     unpinned=$(grep -vE '^[a-z0-9-]+=[0-9][^ ]*$' <<< "${packages}" || true)
     [[ -z "${unpinned}" ]] || { echo "unpinned: ${unpinned}"; return 1; }
+}
+
+# A git stub that reports the checked-out branch, and nothing else (the
+# test image has no git).
+stub_git_branch() {
+    cat > "${STUB_DIR}/git" <<'STUBEOF'
+#!/usr/bin/env bash
+[[ "$*" == *"branch --show-current" ]] || exit 128
+printf '%s\n' "${STUB_BRANCH}"
+STUBEOF
+    chmod +x "${STUB_DIR}/git"
+}
+
+@test "off the strict branch, an open Dependabot pull request the tree applies passes" {
+    stub_git_branch
+    export STUB_BRANCH=dev
+    export STUB_DEPENDABOT_OUT='#18 Bump a https://example.invalid/18'
+    export STUB_PR_ADDED_OUT=$'src/tool\tVERSION=2'
+    printf 'VERSION = 2\n' > "${REPO}/src/tool"
+    run build --version 1.2.3 --no-lint --no-test
+    [[ "${status}" -eq 0 ]]
+    [[ "${output}" == *"#18 is applied in this tree"* ]]
+    [[ "${output}" == *"Every open Dependabot pull request is applied"* ]]
+}
+
+# Negative control: the tree still has the old version.
+@test "off the strict branch, a pull request the tree does not apply still fails" {
+    stub_git_branch
+    export STUB_BRANCH=dev
+    export STUB_DEPENDABOT_OUT='#18 Bump a https://example.invalid/18'
+    export STUB_PR_ADDED_OUT=$'src/tool\tVERSION=2'
+    printf 'VERSION=1\n' > "${REPO}/src/tool"
+    run build --version 1.2.3 --no-lint --no-test
+    [[ "${status}" -eq 1 ]]
+    [[ "${output}" == *$'      #18 Bump a https://example.invalid/18'* ]]
+}
+
+@test "off the strict branch, each pull request is judged on its own" {
+    stub_git_branch
+    export STUB_BRANCH=dev
+    export STUB_DEPENDABOT_OUT=$'#18 Bump a https://x/18\n#16 Bump b https://x/16'
+    export STUB_PR_ADDED_OUT_18=$'src/tool\tA=2'
+    export STUB_PR_ADDED_OUT_16=$'src/tool\tB=2'
+    printf 'A=2\nB=1\n' > "${REPO}/src/tool"
+    run build --version 1.2.3 --no-lint --no-test
+    [[ "${status}" -eq 1 ]]
+    [[ "${output}" == *"#18 is applied in this tree"* ]]
+    [[ "${output}" == *"#16 Bump b"* ]]
+}
+
+@test "off the strict branch, a file the pull request changes must exist in the tree" {
+    stub_git_branch
+    export STUB_BRANCH=dev
+    export STUB_DEPENDABOT_OUT='#18 Bump a https://example.invalid/18'
+    export STUB_PR_ADDED_OUT=$'missing.txt\tVERSION=2'
+    run build --version 1.2.3 --no-lint --no-test
+    [[ "${status}" -eq 1 ]]
+}
+
+@test "off the strict branch, a pull request that adds no lines fails" {
+    stub_git_branch
+    export STUB_BRANCH=dev
+    export STUB_DEPENDABOT_OUT='#18 Remove a https://example.invalid/18'
+    export STUB_PR_ADDED_OUT=''
+    run build --version 1.2.3 --no-lint --no-test
+    [[ "${status}" -eq 1 ]]
+}
+
+@test "on the strict branch, an applied pull request still fails" {
+    stub_git_branch
+    export STUB_BRANCH=main
+    export STUB_DEPENDABOT_OUT='#18 Bump a https://example.invalid/18'
+    export STUB_PR_ADDED_OUT=$'src/tool\tVERSION=2'
+    printf 'VERSION=2\n' > "${REPO}/src/tool"
+    run build --version 1.2.3 --no-lint --no-test
+    [[ "${status}" -eq 1 ]]
+}
+
+@test "on a detached HEAD, an applied pull request still fails" {
+    stub_git_branch
+    export STUB_BRANCH=''
+    export STUB_DEPENDABOT_OUT='#18 Bump a https://example.invalid/18'
+    export STUB_PR_ADDED_OUT=$'src/tool\tVERSION=2'
+    printf 'VERSION=2\n' > "${REPO}/src/tool"
+    run build --version 1.2.3 --no-lint --no-test
+    [[ "${status}" -eq 1 ]]
+}
+
+@test "when the branch cannot be read, an applied pull request still fails" {
+    export STUB_DEPENDABOT_OUT='#18 Bump a https://example.invalid/18'
+    export STUB_PR_ADDED_OUT=$'src/tool\tVERSION=2'
+    printf 'VERSION=2\n' > "${REPO}/src/tool"
+    run build --version 1.2.3 --no-lint --no-test
+    [[ "${status}" -eq 1 ]]
+}
+
+@test "SCAN_DEPENDABOT_STRICT_BRANCH names the strict branch" {
+    stub_git_branch
+    write_conf 'SCAN_DEPENDABOT_STRICT_BRANCH=release'
+    export STUB_BRANCH=release
+    export STUB_DEPENDABOT_OUT='#18 Bump a https://example.invalid/18'
+    export STUB_PR_ADDED_OUT=$'src/tool\tVERSION=2'
+    printf 'VERSION=2\n' > "${REPO}/src/tool"
+    run build --version 1.2.3 --no-lint --no-test
+    [[ "${status}" -eq 1 ]]
 }
