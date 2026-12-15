@@ -18,7 +18,7 @@ FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25d
 RUN apk add --no-cache \
         bash=5.3.9-r2 \
         coreutils=9.11-r3 \
-        docker-cli=29.10.1-r0 \
+        docker-cli=29.10.2-r0 \
         docker-cli-buildx=0.39.1-r0 \
         findutils=4.11.0-r2 \
         gawk=5.3.2-r2 \

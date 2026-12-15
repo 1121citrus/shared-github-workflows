@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.4] - 2026-12-15
+
+### Fixed
+
+- `lib/citrus-build`: `toolchain.Dockerfile` pins `docker-cli` 29.10.2-r0
+  (from 29.10.1-r0). Alpine 3.25 dropped 29.10.1-r0, so the toolchain
+  image could not be built and every `./build` and every test that
+  starts the library failed with "unable to select packages". All other
+  pins are unchanged. The Dockerfile hash changed, so each repository
+  rebuilds the toolchain image once.
+
 ## [1.6.3] - 2026-12-15
 
 ### Changed
